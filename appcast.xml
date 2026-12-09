@@ -6,6 +6,22 @@
     <description>Sonora updates</description>
     <language>en</language>
     <item>
+      <title>Sonora 0.18</title>
+      <pubDate>Wed, 09 Dec 2026 23:53:07 GMT</pubDate>
+      <sparkle:minimumSystemVersion>10.5.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h2>Sonora 0.18</h2>
+<ul>
+<li>The screen saver could freeze on some Macs while Sonora was open (the graphics card seizing up with two programs drawing through it at once). Sonora now stops drawing while the screen saver runs or the Mac sleeps, and starts again when it's over; the music plays on.</li>
+<li>Album covers could come back blocky after the screen saver or a long pause. They're always shown at full size now.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/cmstuberg/Sonora-for-Plex/releases/download/v0.18/Sonora-0.18.zip"
+                 sparkle:version="18" sparkle:shortVersionString="0.18"
+                 type="application/octet-stream"
+                 sparkle:edSignature="eFThoQbJPXgifu1PWCRJdHCpJGcPpQC1dyyAoC/zYRZU+qENcL7mGK/3a3tmggd4CTVFBJMFS6QBoJh5b2zRAg==" length="15520624" />
+    </item>
+    <item>
       <title>Sonora 0.17</title>
       <pubDate>Wed, 09 Dec 2026 06:50:47 GMT</pubDate>
       <sparkle:minimumSystemVersion>10.5.0</sparkle:minimumSystemVersion>
