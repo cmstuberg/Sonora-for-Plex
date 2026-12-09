@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>	<string>English</string>
+	<key>CFBundleDisplayName</key>		<string>Sonora</string>
+	<key>CFBundleIdentifier</key>		<string>io.github.cmstuberg.widget.Sonora</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key>			<string>Sonora</string>
+	<key>CFBundleShortVersionString</key>	<string>0.9</string>
+	<key>CFBundleVersion</key>		<string>9</string>
+	<key>MainHTML</key>			<string>Sonora.html</string>
+	<key>Width</key>			<integer>330</integer>
+	<key>Height</key>			<integer>106</integer>
+	<key>CloseBoxInsetX</key>		<integer>4</integer>
+	<key>CloseBoxInsetY</key>		<integer>2</integer>
+	<!-- reads what's playing from Sonora's file in Application Support, and runs the
+	     bundled sonora-control to send Play/Pause, Next and Previous to Sonora -->
+	<key>AllowFileAccessOutsideOfWidget</key>	<true/>
+	<key>AllowSystem</key>			<true/>
+</dict>
+</plist>

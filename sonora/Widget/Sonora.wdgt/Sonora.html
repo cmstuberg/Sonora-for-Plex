@@ -1,0 +1,25 @@
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<link rel="stylesheet" href="Sonora.css" type="text/css">
+<script type="text/javascript" src="Sonora.js" charset="utf-8"></script>
+</head>
+<body onload="load();">
+<div id="panel">
+  <div id="tint"></div>
+  <img id="art" src="Icon.png" onclick="send('show');" title="Show Sonora">
+  <div id="text">
+    <div id="title">Sonora</div>
+    <div id="artist">Nothing playing</div>
+    <div id="album"></div>
+  </div>
+  <div id="controls">
+    <canvas id="prev" width="26" height="26" onclick="send('previous');"></canvas>
+    <canvas id="play" width="34" height="34" onclick="send('playpause');"></canvas>
+    <canvas id="next" width="26" height="26" onclick="send('next');"></canvas>
+  </div>
+  <div id="times"><span id="elapsed"></span><span id="total"></span></div>
+  <div id="bar"><div id="fill"></div></div>
+</div>
+</body>
+</html>

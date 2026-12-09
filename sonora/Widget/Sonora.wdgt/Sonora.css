@@ -1,0 +1,19 @@
+body { margin: 0; font-family: "Lucida Grande", sans-serif; color: white; }
+#panel { position: absolute; left: 4px; top: 4px; width: 322px; height: 98px; overflow: hidden;
+         -webkit-border-radius: 12px; background: #1c1c1e;
+         background: -webkit-gradient(linear, left top, left bottom, from(#2e2e31), to(#141416)); }
+#tint { position: absolute; left: 0; top: 0; width: 322px; height: 98px; opacity: 0.35; background: #000; }
+#art { position: absolute; left: 9px; top: 9px; width: 80px; height: 80px; -webkit-border-radius: 4px;
+       cursor: pointer; -webkit-box-shadow: 0 2px 6px rgba(0, 0, 0, 0.6); }
+#text { position: absolute; left: 100px; top: 9px; width: 212px; }
+#title, #artist, #album { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#title { font-size: 13px; font-weight: bold; }
+#artist { font-size: 11px; color: rgba(255, 255, 255, 0.85); margin-top: 1px; }
+#album { font-size: 10px; color: rgba(255, 255, 255, 0.55); margin-top: 1px; }
+#controls { position: absolute; left: 100px; top: 52px; height: 34px; }
+#controls canvas { cursor: pointer; vertical-align: middle; margin-right: 6px; }
+#times { position: absolute; left: 236px; top: 64px; width: 78px; font-size: 9px; color: rgba(255, 255, 255, 0.6);
+         text-align: right; }
+#bar { position: absolute; left: 100px; top: 86px; width: 212px; height: 3px; background: rgba(255, 255, 255, 0.15);
+       -webkit-border-radius: 2px; }
+#fill { width: 0; height: 3px; background: rgba(255, 255, 255, 0.85); -webkit-border-radius: 2px; }
