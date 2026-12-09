@@ -124,7 +124,8 @@ CGRect SNKnobRect(CGRect frame, BOOL vertical, float total, float visible, float
 - (BOOL)queueShown;
 - (void)setQueueTab:(int)t;
 - (void)setDJ:(NSString *)name line:(NSString *)line;   /* nil name: no DJ */
-- (void)refreshArt;                                     /* after the screen saver or sleep */
+- (void)refreshArt;
+- (int)artPixelWidth;                  /* tests: the cover as shown */                                     /* after the screen saver or sleep */
 - (int)queueTab;
 @end
 

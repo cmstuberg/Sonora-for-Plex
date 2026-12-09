@@ -137,6 +137,11 @@ static NSImage *makeBackdrop(NSImage *art)
 
 - (void)remember:(NSImage *)img key:(NSString *)key
 {
+    /* Drawn small anywhere (the accent colour's 24 px, the reflection, the widget), an
+     * image keeps a cached copy at that size among its representations, and whoever
+     * turns it into a CGImage later can get the small one: the blocky covers on the Cube.
+     * These are kept as their pixels only. */
+    [img setCacheMode:NSImageCacheNever];
     [memory setObject:img forKey:key];
     [order removeObject:key];
     [order addObject:key];

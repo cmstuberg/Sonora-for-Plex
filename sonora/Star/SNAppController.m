@@ -209,6 +209,7 @@ static NSString *mmss(double s)
 - (void)resetPlaylists;
 - (void)rememberPlayed:(id)item;
 - (NSArray *)recentlyPlayedWith:(NSArray *)server section:(NSString *)sec;
+- (void)woke:(NSNotification *)n;
 @end
 
 @implementation SNAppController
@@ -4010,8 +4011,24 @@ static NSString *jsString(NSString *s)
 
 /* back from the screen saver or sleep: the pictures again, once the screen has settled
  * (on the Cube's card the art came back blurry otherwise) */
+- (void)rest:(NSNotification *)n
+{
+    NSLog(@"Sonora: %@: drawing stops until it's over", [n name]);
+    [root setHidden:YES];
+}
+
+- (void)wokeIfResting:(NSNotification *)n
+{
+    if ([root isHidden])
+        [self woke:n];
+}
+
 - (void)woke:(NSNotification *)n
 {
+    if ([root isHidden]) {
+        NSLog(@"Sonora: %@: drawing again", [n name]);
+        [root setHidden:NO];
+    }
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshArtNow) object:nil];
     [self performSelector:@selector(refreshArtNow) withObject:nil afterDelay:1.0];
 }
@@ -4483,18 +4500,22 @@ static NSString *jsString(NSString *s)
         saver = [[NSTask launchedTaskWithLaunchPath:
                   @"/System/Library/Frameworks/ScreenSaver.framework/Resources/ScreenSaverEngine.app/Contents/MacOS/ScreenSaverEngine"
                                           arguments:[NSArray array]] retain];
-    } else if (step == 2 && t >= 40) {
+    } else if (step == 2 && t >= 22) {
+        step++;
+        NSLog(@"TEST during the saver: Sonora's views hidden %d", [root isHidden]);
+    } else if (step == 3 && t >= 40) {
         step++;
         [saver terminate];
         [NSApp activateIgnoringOtherApps:YES];
         [[NSDistributedNotificationCenter defaultCenter] postNotificationName:@"com.apple.screensaver.didstop" object:nil
                                                                      userInfo:nil deliverImmediately:YES];
-    } else if (step == 3 && t >= 46) {
+    } else if (step == 4 && t >= 46) {
         step++;
         [self shot:@"v-02-after"];
+        NSLog(@"TEST after the saver: views hidden %d, cover %d px wide", [root isHidden], [nowView artPixelWidth]);
         [self testLog:@"after the screen saver"];
         [self stop:nil];
-    } else if (step == 4 && t >= 48) {
+    } else if (step == 5 && t >= 48) {
         step++;
         [NSApp terminate:nil];
     }
@@ -4840,6 +4861,17 @@ static NSString *jsString(NSString *s)
                                                             name:@"com.apple.screensaver.didstop" object:nil];
     [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self selector:@selector(woke:)
                                                                name:NSWorkspaceDidWakeNotification object:nil];
+    /* while the screen saver runs or the Mac sleeps, nothing of Sonora is seen: stop
+     * drawing (the saver's OpenGL and ours on one graphics card can hang it) */
+    [[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(rest:)
+                                                            name:@"com.apple.screensaver.didstart" object:nil];
+    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self selector:@selector(rest:)
+                                                               name:NSWorkspaceWillSleepNotification object:nil];
+    /* (and if "it's over" never comes: coming back to Sonora draws again) */
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wokeIfResting:)
+                                                 name:NSApplicationDidBecomeActiveNotification object:nil];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(wokeIfResting:)
+                                                 name:NSWindowDidBecomeKeyNotification object:nil];
     [[NSDistributedNotificationCenter defaultCenter] addObserver:self selector:@selector(widgetControl:)
                                                             name:@"io.github.cmstuberg.Sonora.control" object:nil];
     {   /* covers left from the last run */

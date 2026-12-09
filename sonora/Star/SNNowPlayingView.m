@@ -22,7 +22,17 @@ static NSString *mmss(double s)
  * which goes away with the rep). Autoreleased, like an object. */
 CGImageRef SNCGImage(NSImage *img)
 {
-    NSData *tiff = [img TIFFRepresentation];
+    NSEnumerator *e = [[img representations] objectEnumerator];
+    NSImageRep *r;
+    NSBitmapImageRep *best = nil;
+    NSData *tiff;
+    /* the biggest bitmap it holds: never a smaller copy cached from drawing it small */
+    while ((r = [e nextObject]))
+        if ([r isKindOfClass:[NSBitmapImageRep class]] && (!best || [r pixelsWide] > [best pixelsWide]))
+            best = (NSBitmapImageRep *)r;
+    if (best && [best respondsToSelector:@selector(CGImage)] && [best CGImage])
+        return [best CGImage];
+    tiff = [img TIFFRepresentation];
     CGImageSourceRef src = tiff ? CGImageSourceCreateWithData((CFDataRef)tiff, NULL) : NULL;
     CGImageRef cg = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
     if (src)
@@ -1159,6 +1169,8 @@ static NSImage *reflectionOf(NSImage *img)
 }
 
 - (void)setLevels:(NSArray *)levels { [wave setLevels:levels]; }
+
+- (int)artPixelWidth { return [art contents] ? (int)CGImageGetWidth((CGImageRef)[art contents]) : 0; }
 
 /* After the screen saver or sleep: the graphics card may have let go of the pictures;
  * make them again (new images mean new textures). */
