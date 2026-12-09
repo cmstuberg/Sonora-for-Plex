@@ -547,9 +547,14 @@ static NSString *deviceString(AudioDeviceID d, AudioDevicePropertyID prop)
 
 - (void)setLeveling:(BOOL)on preamp:(double)db
 {
+    BOOL changed = on != leveling || db != preamp;
     leveling = on;
     preamp = db;
     sa_engine_set_leveling(engine, on, db);
+    /* a song's gain is set as it's opened (and decoding runs 4 s ahead): open the
+     * playing one again where it is, so the change is heard now, not at the next song */
+    if (changed && engine && (status.state == SA_PLAYING || status.state == SA_PAUSED) && [self currentTrack])
+        sa_engine_seek(engine, status.position);
 }
 
 /* ---- the 4 Hz tick: track changes, reports, end of queue ---- */

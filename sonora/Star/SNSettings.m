@@ -34,6 +34,10 @@
 - (void)resetPlaylists;
 @end
 
+@interface SNAppController (SettingsPrivate)
+- (void)levelingReadout:(SNPage *)p;
+@end
+
 /* ---- rows ---- */
 
 static NSMutableDictionary *row(NSString *t, NSString *sub, NSString *action, NSString *glyph)
@@ -434,6 +438,8 @@ static int byServer(id a, id b, void *ctx)
         [r addObject:d];
     }
     [p add:rows(r)];
+    if ([key isEqual:@"LevelingPreamp"])
+        [self levelingReadout:p];
     if ([key isEqual:@"CacheBytes"])
         [p add:[SNSection kind:SNSecFooter title:[NSString stringWithFormat:@"In use now: %@. Downloads don't count; they're kept apart.",
                                                   bytesText([cache bytesUsed])] items:nil]];
@@ -570,12 +576,38 @@ static int widgetVersion(NSString *w)
     [p add:rows(r)];
 }
 
+/* what leveling is doing to the playing song (the Leveling and Preamp pages) */
+- (void)levelingReadout:(SNPage *)p
+{
+    PKTrack *now = [player currentTrack];
+    const sa_status *st = [player status];
+    if (now && st && (st->state == SA_PLAYING || st->state == SA_PAUSED)) {   /* what it's doing to this song */
+        NSString *line;
+        double want = [now hasLoudness] ? [now gain] + [choiceValue(choiceFor(@"LevelingPreamp")) doubleValue] : 0;
+        if (!leveling)
+            line = [NSString stringWithFormat:@"\u201C%@\u201D plays as it was mastered (0 dB): leveling is off.", [now title]];
+        else if (![now hasLoudness])
+            line = [NSString stringWithFormat:@"\u201C%@\u201D hasn't been analysed by your server, so it plays as it was mastered.",
+                    [now title]];
+        else if (st->applied_gain_db < want - 0.2 && st->applied_gain_db < 0.5)
+            line = [NSString stringWithFormat:@"\u201C%@\u201D plays at %+.1f dB: its own peaks stop it going louder "
+                    "without distorting (it would be %+.1f dB).", [now title], st->applied_gain_db, want];
+        else
+            line = [NSString stringWithFormat:@"\u201C%@\u201D plays at %+.1f dB.", [now title], st->applied_gain_db];
+        [p add:[SNSection kind:SNSecFooter title:line items:nil]];
+    }
+}
+
 - (void)fillLeveling:(SNPage *)p
 {
     NSMutableDictionary *t = row(@"Loudness Leveling", @"Uses the loudness your server measured for each song and album",
                                  @"set-leveling", nil);
+    NSMutableDictionary *pre = choiceRow(@"LevelingPreamp");
     [t setObject:[NSNumber numberWithBool:leveling] forKey:@"toggle"];
-    [p add:rows([NSArray arrayWithObjects:t, choiceRow(@"LevelingPreamp"), nil])];
+    if (!leveling)
+        [pre setObject:@"Turn Loudness Leveling on to use it" forKey:@"sub"];
+    [p add:rows([NSArray arrayWithObjects:t, pre, nil])];
+    [self levelingReadout:p];
     [p add:paragraph(@"Neighbouring songs from one album keep the album's own levels, so quiet tracks stay quiet; "
                       "songs from different albums are brought to the same loudness. Songs your server hasn't "
                       "analysed play as they are.")];
@@ -789,8 +821,10 @@ static int widgetVersion(NSString *w)
             [self applyBrowserSettings];
         } else if ([key isEqual:@"RatingSystem"])
             [self applyBrowserSettings];
-        else if ([key isEqual:@"LevelingPreamp"])
+        else if ([key isEqual:@"LevelingPreamp"]) {
             [self applyLeveling];
+            [self performSelector:@selector(reloadSettings) withObject:nil afterDelay:1.0];
+        }
         else if ([key isEqual:@"PreferDownloads"])
             [self applyLocalFiles];
         [self reloadSettings];

@@ -4509,6 +4509,53 @@ static NSString *jsString(NSString *s)
           relatedFor, NSStringFromRect([nowView frame]), [nowBar isHidden]);
 }
 
+/* the Leveling Preamp heard at once, mid-song */
+- (void)levelTick:(NSTimer *)timer
+{
+    double t = [NSDate timeIntervalSinceReferenceDate] - testStart;
+    static int step = 0;
+    static double at = 0;
+    NSString *picks[3] = { @"0", @"12", @"6" };
+    if (t < at)
+        return;
+    if (step == 0) {
+        at = 6;
+        step++;
+        return;
+    }
+    if (step == 1) {
+        [player playURI:[[session client] libraryURIForKey:@"/library/metadata/216993/children"] shuffle:NO startAt:nil];
+        [self browserTab:SNTabSettings];
+        [self settingsAction:@"set:playback" item:[NSDictionary dictionaryWithObject:@"Playback" forKey:@"title"]];
+        [self settingsAction:@"set:leveling" item:[NSDictionary dictionaryWithObject:@"Loudness Leveling" forKey:@"title"]];
+        at = t + 6;
+        step++;
+        return;
+    }
+    if (step <= 4) {
+        NSString *v = picks[step - 2];
+        [self testLog:[NSString stringWithFormat:@"before preamp %@", v]];
+        [self settingsAction:[@"set-pick:LevelingPreamp=" stringByAppendingString:v] item:[NSDictionary dictionaryWithObject:v forKey:@"title"]];
+        [self performSelector:@selector(testLog:) withObject:[NSString stringWithFormat:@"1.5 s after preamp %@", v] afterDelay:1.5];
+        at = t + 3;
+        step++;
+        return;
+    }
+    if (step == 5) {
+        [self load:[browser page]];
+        at = t + 1.5;
+        step++;
+        return;
+    }
+    if (step == 6) {
+        [self shot:@"l-1-leveling"];
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LevelingPreamp"];
+        [player stop];
+        [NSApp terminate:nil];
+        step++;
+    }
+}
+
 /* Now Playing's layout at two window sizes, with and without the queue */
 - (void)npTick:(NSTimer *)timer
 {
@@ -4699,7 +4746,8 @@ static NSString *jsString(NSString *s)
 - (void)startTestIfAsked
 {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    SEL tick = [ud stringForKey:@"SonoraTestNP"] ? @selector(npTick:) :
+    SEL tick = [ud stringForKey:@"SonoraTestLevel"] ? @selector(levelTick:) :
+               [ud stringForKey:@"SonoraTestNP"] ? @selector(npTick:) :
                [ud stringForKey:@"SonoraTestMix"] ? @selector(mixTick:) :
                [ud stringForKey:@"SonoraTestGallery"] ? @selector(galleryTick:) :
                [ud stringForKey:@"SonoraTestSaver"] ? @selector(saverTick:) :
