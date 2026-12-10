@@ -32,6 +32,11 @@
     NSMutableArray *engineItems;     /* PKTrack for each engine queue index */
     int             current;         /* index into engineItems now playing, -1 none */
     sa_status       status;
+    double          speed;
+    NSString       *announced;       /* the song the delegate was last told about (songID) */
+    sa_engine      *previewEngine;   /* Preview Buttons: 30 s of another song */
+    PKTrack        *previewTrack;
+    BOOL            previewResume;
     NSTimer        *timer;
     double          lastReport;
     NSString        *lastState;
@@ -70,7 +75,15 @@
 - (void)setSweetFades:(BOOL)on;           /* each fade as long as the songs' own fade-out and quiet start */
 - (void)setVolume:(float)v;                         /* 0..1 */
 - (BOOL)leveling;
-- (void)setEqualizer:(BOOL)on gains:(NSArray *)db preamp:(float)pre;   /* SA_EQ_BANDS NSNumbers */
+- (void)setEqualizer:(BOOL)on gains:(NSArray *)db preamp:(float)pre;
+- (void)setLimiter:(BOOL)on;                        /* heard at once */
+- (void)setSpeed:(double)speed;                     /* 0.5-2, pitch kept; heard at once */
+- (double)speed;
+- (void)skipBy:(double)seconds;                     /* within the playing track */
+/* 30 s from the middle of t, the queue paused meanwhile (and carrying on after) */
+- (void)preview:(PKTrack *)t;
+- (void)stopPreview;
+- (PKTrack *)previewing;   /* SA_EQ_BANDS NSNumbers */
 /* Core Audio outputs: NSDictionaries name, uid. Choose one by uid (nil: the system's,
  * following it). NO if it won't open (then the system's plays). */
 + (NSArray *)outputDevices;

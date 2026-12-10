@@ -30,14 +30,68 @@ CGImageRef SNCGImage(NSImage *img)
     while ((r = [e nextObject]))
         if ([r isKindOfClass:[NSBitmapImageRep class]] && (!best || [r pixelsWide] > [best pixelsWide]))
             best = (NSBitmapImageRep *)r;
-    if (best && [best respondsToSelector:@selector(CGImage)] && [best CGImage])
-        return [best CGImage];
+    if (best && [best respondsToSelector:@selector(CGImage)] && [best CGImage]) {
+        /* a copy of its own: the rep's CGImage reads the rep's memory, which goes when the
+         * rep does (Core Animation then read freed memory: a crash on the quad) */
+        CGImageRef src = [best CGImage];
+        size_t w = CGImageGetWidth(src), h = CGImageGetHeight(src);
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef cx = w && h ? CGBitmapContextCreate(NULL, w, h, 8, w * 4, cs, kCGImageAlphaPremultipliedLast) : NULL;
+        CGImageRef copy = NULL;
+        if (cx) {
+            CGContextDrawImage(cx, CGRectMake(0, 0, w, h), src);
+            copy = CGBitmapContextCreateImage(cx);
+            CGContextRelease(cx);
+        }
+        CGColorSpaceRelease(cs);
+        if (copy)
+            return (CGImageRef)[(id)copy autorelease];
+    }
     tiff = [img TIFFRepresentation];
     CGImageSourceRef src = tiff ? CGImageSourceCreateWithData((CFDataRef)tiff, NULL) : NULL;
     CGImageRef cg = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
     if (src)
         CFRelease(src);
     return cg ? (CGImageRef)[(id)cg autorelease] : NULL;
+}
+
+static int backdropMode;
+static NSColor *customColor;
+static BOOL customAlways;
+
+void SNSetBackdropMode(int mode) { backdropMode = mode; }
+
+void SNSetBackdropColor(NSColor *c, BOOL always)
+{
+    [customColor release];
+    customColor = [[c colorUsingColorSpaceName:NSDeviceRGBColorSpace] retain];
+    customAlways = always;
+}
+
+void SNApplyBackdrop(CALayer *l, NSImage *img)
+{
+    CGColorRef c = NULL;
+    if (customColor && (!img || customAlways)) {        /* Background Colors */
+        c = CGColorCreateGenericRGB([customColor redComponent], [customColor greenComponent], [customColor blueComponent], 1);
+        [l setContents:nil];
+        [l setBackgroundColor:c];
+        CGColorRelease(c);
+        return;
+    }
+    if (backdropMode == SNBackdropBlur || !img) {
+        [l setContents:img ? (id)SNCGImage(img) : nil];
+        [l setBackgroundColor:NULL];
+        return;
+    }
+    if (backdropMode == SNBackdropBlack)
+        c = CGColorCreateGenericGray(0, 1);
+    else {                                               /* plain: the cover's colour, deep */
+        NSColor *a = [[SNArt averageColorOf:img] colorUsingColorSpaceName:NSDeviceRGBColorSpace];
+        c = CGColorCreateGenericRGB([a redComponent] * 0.55f, [a greenComponent] * 0.55f, [a blueComponent] * 0.55f, 1);
+    }
+    [l setContents:nil];
+    [l setBackgroundColor:c];
+    CGColorRelease(c);
 }
 
 BOOL SNDragWindow(NSView *v, NSEvent *e)
@@ -222,6 +276,26 @@ NSImage *SNGlyph(NSString *name, float s)
         [p lineToPoint:NSMakePoint(m + w, m + w / 2)];
         [p closePath];
         [p fill];
+    } else if ([name hasPrefix:@"skipback:"] || [name hasPrefix:@"skipfwd:"]) {   /* a round arrow with the seconds */
+        BOOL fwd = [name hasPrefix:@"skipfwd:"];
+        NSString *num = [name substringFromIndex:[name rangeOfString:@":"].location + 1];
+        NSPoint c = NSMakePoint(m + w / 2, m + w / 2);
+        float r = w / 2, a0 = fwd ? 120 : 60, a1 = fwd ? 420 : -240;
+        NSDictionary *at = [NSDictionary dictionaryWithObjectsAndKeys:[NSFont boldSystemFontOfSize:s * 0.30f], NSFontAttributeName,
+                            [NSColor whiteColor], NSForegroundColorAttributeName, nil];
+        NSSize ns = [num sizeWithAttributes:at];
+        NSPoint tip = NSMakePoint(c.x + r * cosf(a0 * M_PI / 180), c.y + r * sinf(a0 * M_PI / 180));
+        [p appendBezierPathWithArcWithCenter:c radius:r startAngle:a0 endAngle:a0 + (fwd ? 300 : -300) clockwise:!fwd];
+        [p stroke];
+        (void)a1;
+        p = [NSBezierPath bezierPath];                   /* the arrow head at the start */
+        [p moveToPoint:NSMakePoint(tip.x + (fwd ? -w * 0.18f : w * 0.18f), tip.y + w * 0.08f)];
+        [p lineToPoint:tip];
+        [p lineToPoint:NSMakePoint(tip.x + (fwd ? -w * 0.02f : w * 0.02f), tip.y - w * 0.2f)];
+        [p setLineWidth:lw];
+        [p setLineCapStyle:NSRoundLineCapStyle];
+        [p stroke];
+        [num drawAtPoint:NSMakePoint(c.x - ns.width / 2, c.y - ns.height / 2) withAttributes:at];
     } else if ([name isEqual:@"globe"]) {          /* settings: Language */
         NSRect r = NSMakeRect(m, m, w, w);
         [p appendBezierPathWithOvalInRect:r];
@@ -597,6 +671,34 @@ static void noAnimations(void)
 
 /* ---- waveform ---- */
 
+/* the shadow under a side x side cover, as a picture 36 px bigger all round, drawn by
+ * Quartz once per size (a layer shadow would be drawn through an offscreen buffer by the
+ * graphics card every frame, and the Cube's GeForce driver wedges on those) */
+static CGImageRef shadowImage(int side)
+{
+    static CGImageRef img;
+    static int made;
+    if (side < 8)
+        side = 8;
+    if (!img || made != side) {
+        int n = side + 2 * 36;
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef cx = CGBitmapContextCreate(NULL, n, n, 8, n * 4, cs, kCGImageAlphaPremultipliedLast);
+        CGColorRef c = CGColorCreateGenericGray(0, 0.65f);
+        if (img)
+            CGImageRelease(img);
+        CGContextSetShadowWithColor(cx, CGSizeMake(0, -8), 18, c);
+        CGContextSetRGBFillColor(cx, 0, 0, 0, 1);
+        CGContextFillRect(cx, CGRectMake(36, 36, side, side));
+        img = CGBitmapContextCreateImage(cx);
+        made = side;
+        CGColorRelease(c);
+        CGContextRelease(cx);
+        CGColorSpaceRelease(cs);
+    }
+    return img;
+}
+
 @implementation SNWaveLayer
 - (void)dealloc
 {
@@ -644,6 +746,7 @@ static void noAnimations(void)
     [self setNeedsDisplay];
 }
 - (void)setThin:(BOOL)yn { thin = yn; }
+- (void)setPlain:(BOOL)yn { plain = yn; [self setNeedsDisplay]; }
 - (void)setAccent:(NSColor *)c
 {
     if (accent)
@@ -658,6 +761,10 @@ static void noAnimations(void)
     CGMutablePathRef path = CGPathCreateMutable();
     int i, n = nlevels ? nlevels : 2;
     float mid = b.size.height / 2, half = b.size.height / 2, dx = b.size.width / (n - 1);
+    if (plain) {                                         /* a plain bar, 6 px */
+        CGPathAddRect(path, NULL, CGRectMake(0, mid - 3, b.size.width, 6));
+        return path;
+    }
     CGPathMoveToPoint(path, NULL, 0, mid);
     for (i = 0; i < n; i++) {
         float h = nlevels ? levels[i] : 0.1f;
@@ -745,11 +852,12 @@ static void noAnimations(void)
         [shade setBackgroundColor:shadeColor];
         [root addSublayer:shade];
 
+        /* the cover's shadow: a picture drawn once (a layer shadow is drawn through an
+         * offscreen buffer every frame, and the Cube's GeForce driver wedges on those) */
+        artShadow = [CALayer layer];
+        [root addSublayer:artShadow];
         art = [CALayer layer];
         [art setContentsGravity:kCAGravityResizeAspect];
-        [art setShadowOpacity:0.6];
-        [art setShadowRadius:18];
-        [art setShadowOffset:CGSizeMake(0, -8)];
         [root addSublayer:art];
         reflection = [CALayer layer];      /* an image of the art upside down, fading (gotArt:) */
         [reflection setContentsGravity:kCAGravityResize];
@@ -804,8 +912,6 @@ static void noAnimations(void)
         [volKnob setBackgroundColor:white];
         [volKnob setCornerRadius:8];
         [volKnob setAnchorPoint:CGPointMake(0, 0)];
-        [volKnob setShadowOpacity:0.4f];
-        [volKnob setShadowRadius:2];
 
         djBtn = buttonLayer(SNGlyph(@"dj", 28));
         [djBtn setOpacity:0.75f];
@@ -814,6 +920,14 @@ static void noAnimations(void)
         [djLine setAlignmentMode:kCAAlignmentCenter];
         [djLine setWrapped:YES];
         [root addSublayer:djLine];
+        backBtn = buttonLayer(SNGlyph(@"skipback:10", 30));
+        fwdBtn = buttonLayer(SNGlyph(@"skipfwd:30", 30));
+        [backBtn setOpacity:0];
+        [fwdBtn setOpacity:0];
+        [root addSublayer:backBtn];
+        [root addSublayer:fwdBtn];
+        skipBack = 10;
+        skipFwd = 30;
         moreBtn = buttonLayer(SNGlyph(@"more", 28));
         queueBtn = buttonLayer(SNGlyph(@"queue", 28));
         closeBtn = buttonLayer(SNGlyph(@"close", 30));
@@ -857,7 +971,7 @@ static void noAnimations(void)
         listClip = [CALayer layer];
         [listClip setAnchorPoint:CGPointMake(0, 0)];
         [listClip setMasksToBounds:YES];
-        [listClip setOpacity:0];
+        [listClip setHidden:YES];          /* shown and hidden, never faded: a fading group draws offscreen */
         [root addSublayer:listClip];
         listNote = textLayer(15, NO, 0.6);
         [listNote setAlignmentMode:kCAAlignmentCenter];
@@ -940,8 +1054,12 @@ static void noAnimations(void)
             [codec setFrame:CGRectMake(tx, row + 1, 56, 18)];
             [rate setFrame:CGRectMake(sx + 110 + 12, row + 1, 120, 18)];
         }
-        for (i = 0; i < 5; i++)
+        for (i = 0; i < 5; i++) {
             [stars[i] setFrame:CGRectMake(sx + i * sp, row, st, st)];
+            [stars[i] setHidden:hideCodec];
+        }
+        [codec setHidden:hideCodec];
+        [rate setHidden:hideCodec];
         y = row - (wf ? 10 : 26) * g;
     }
 
@@ -977,6 +1095,10 @@ static void noAnimations(void)
         [volFill setFrame:CGRectMake(sx + 34 * k, row + 10 * k - 2, vw * volume, 4)];
         [volKnob setFrame:CGRectMake(sx + 34 * k + vw * volume - 8 * k, row + 10 * k - 8 * k, 16 * k, 16 * k)];
         [volKnob setCornerRadius:8 * k];
+        [speaker setHidden:hideVolume];
+        [volTrack setHidden:hideVolume];
+        [volFill setHidden:hideVolume];
+        [volKnob setHidden:hideVolume];
         y = row - (wf ? 14 : 46) * g;
 
         /* DJ  more  queue  collapse: a row of their own, the DJ's line under it */
@@ -987,6 +1109,8 @@ static void noAnimations(void)
         [queueHilite setFrame:CGRectMake(cx + 12 * k, row - 6 * k, 42 * k, 42 * k)];
         [queueHilite setCornerRadius:8 * k];
         [closeBtn setFrame:CGRectMake(cx + 85 * k, row, 30 * k, 30 * k)];
+        [backBtn setFrame:CGRectMake(cx - 179 * k, row, 30 * k, 30 * k)];
+        [fwdBtn setFrame:CGRectMake(cx + 151 * k, row, 30 * k, 30 * k)];
         [djLine setFrame:CGRectMake(tx, row - 52, tw, 48)];     /* up to three lines */
     }
 }
@@ -1043,10 +1167,12 @@ static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi 
         tw = L - tx - pad * 0.3f;
         top = colTop;
         [art setFrame:CGRectMake(tx + (tw - side) / 2, top - side, side, side)];
+        [artShadow setFrame:CGRectInset(CGRectMake(tx + (tw - side) / 2, top - side, side, side), -36, -36)];
+        [artShadow setContents:(id)shadowImage((int)side)];
         [reflection setFrame:CGRectMake(tx + (tw - side) / 2, top - side - side * 0.30f - 2, side, side * 0.30f)];
         [self stackAt:top - side - 18 * g x:tx width:tw centred:YES waveFirst:YES gap:g];
 
-        lx = L + pad * 0.4f;
+        lx = queueAlone ? pad * 0.7f : L + pad * 0.4f;  /* Side by Side off: the list takes the window */
         lw = W - lx - pad * 0.7f;
         ruleY = H - pad * 0.6f - 34;
         for (i = 0; i < 3; i++)
@@ -1054,6 +1180,13 @@ static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi 
         [tabRule setFrame:CGRectMake(lx, ruleY, lw, 1)];
         [tabLine setFrame:CGRectMake(lx + tab * lw / 3 + 16, ruleY - 1, lw / 3 - 32, 3)];
         listRect = NSMakeRect(lx, colBot, lw, ruleY - 6 - colBot);
+        if (queueAlone) {                                /* the queue and close buttons get a strip of their own */
+            listRect.origin.y += 44;
+            listRect.size.height -= 44;
+            [queueBtn setFrame:CGRectMake(W / 2 - 40, colBot + 6, 28, 28)];
+            [queueHilite setFrame:CGRectMake(W / 2 - 47, colBot - 1, 42, 42)];
+            [closeBtn setFrame:CGRectMake(W / 2 + 14, colBot + 5, 30, 30)];
+        }
         [listClip setFrame:NSRectToCGRect(listRect)];
     } else if (wide) {
         /* the art with the same margin left, above and below; the column beside it from
@@ -1074,6 +1207,8 @@ static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi 
         if (stackH > side + 3)                          /* too short for the controls: centre them on it */
             top = y + side / 2 + stackH / 2;
         [art setFrame:CGRectMake(x, y, side, side)];
+        [artShadow setFrame:CGRectInset(CGRectMake(x, y, side, side), -36, -36)];
+        [artShadow setContents:(id)shadowImage((int)side)];
         [reflection setFrame:CGRectMake(x, y - side * 0.30f - 2, side, side * 0.30f)];
         [self stackAt:top x:tx width:tw centred:NO waveFirst:NO gap:g];
     } else {
@@ -1085,18 +1220,37 @@ static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi 
         x = (W - side) / 2;
         y = H - side - pad;
         [art setFrame:CGRectMake(x, y, side, side)];
+        [artShadow setFrame:CGRectInset(CGRectMake(x, y, side, side), -36, -36)];
+        [artShadow setContents:(id)shadowImage((int)side)];
         [reflection setFrame:CGRectMake(x, y - side * 0.30f - 2, side, side * 0.30f)];
         [self stackAt:y - pad * 0.6f x:pad width:W - 2 * pad centred:YES waveFirst:NO gap:g];
     }
+    {   /* Side by Side off: the queue alone, the player's column out of sight */
+        CALayer *col[] = { art, reflection, artist, title, album, codec, rate, elapsed, total, wave, shuffleBtn, prevBtn,
+                           playCircle, playBtn, nextBtn, repeatBtn, speaker, volTrack, volFill, volKnob, djBtn, djLine,
+                           moreBtn, backBtn, fwdBtn, stars[0], stars[1], stars[2], stars[3], stars[4] };
+        int c;
+        for (c = 0; c < (int)(sizeof col / sizeof col[0]); c++)
+            [col[c] setHidden:queueShown && queueAlone];
+        if (!(queueShown && queueAlone)) {               /* the Player settings' own hiding again */
+            CALayer *cr[] = { codec, rate, stars[0], stars[1], stars[2], stars[3], stars[4] },
+                    *vol[] = { speaker, volTrack, volFill, volKnob };
+            for (c = 0; c < 7; c++)
+                [cr[c] setHidden:hideCodec];
+            for (c = 0; c < 4; c++)
+                [vol[c] setHidden:hideVolume];
+        }
+    }
     /* what belongs to one mode or the other */
     [reflection setOpacity:queueShown || !wide ? 0 : 1];
+    [artShadow setHidden:queueAlone && queueShown];
     [queueHilite setOpacity:shown];
     [queueBtn setOpacity:queueShown ? 1.0f : 0.75f];
     for (i = 0; i < 3; i++)
         [tabs[i] setOpacity:queueShown ? (i == tab ? 1.0f : 0.5f) : 0];
     [tabRule setOpacity:shown];
     [tabLine setOpacity:shown];
-    [listClip setOpacity:shown];
+    [listClip setHidden:!queueShown];
     if (!queueShown)
         [listBar setFrame:CGRectZero total:0 visible:0 offset:0];
     [CATransaction commit];
@@ -1163,12 +1317,37 @@ static NSImage *reflectionOf(NSImage *img)
 {
     [CATransaction begin];
     [CATransaction setValue:[NSNumber numberWithFloat:0.8f] forKey:kCATransactionAnimationDuration];
-    [backdrop setContents:(id)SNCGImage(img)];
+    SNApplyBackdrop(backdrop, img);
     [CATransaction commit];
     SNKick(self);
 }
 
 - (void)setLevels:(NSArray *)levels { [wave setLevels:levels]; }
+
+- (void)setOptions:(NSDictionary *)o
+{
+    int b = [[o objectForKey:@"back"] intValue], f = [[o objectForKey:@"forward"] intValue];
+    hideCodec = ![[o objectForKey:@"codecRating"] boolValue];
+    hideVolume = ![[o objectForKey:@"volume"] boolValue];
+    hideYear = ![[o objectForKey:@"year"] boolValue];
+    queueAlone = [o objectForKey:@"sideBySide"] && ![[o objectForKey:@"sideBySide"] boolValue];
+    [wave setPlain:[[o objectForKey:@"plainSeek"] boolValue]];
+    skipShown = [[o objectForKey:@"skip"] boolValue];
+    if (b > 0 && b != skipBack) {
+        skipBack = b;
+        [backBtn setContents:(id)SNCGImage(SNGlyph([NSString stringWithFormat:@"skipback:%d", b], 30))];
+    }
+    if (f > 0 && f != skipFwd) {
+        skipFwd = f;
+        [fwdBtn setContents:(id)SNCGImage(SNGlyph([NSString stringWithFormat:@"skipfwd:%d", f], 30))];
+    }
+    [CATransaction begin];
+    [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
+    [backBtn setOpacity:skipShown ? 0.75f : 0];
+    [fwdBtn setOpacity:skipShown ? 0.75f : 0];
+    [CATransaction commit];
+    [self layoutLayers];
+}
 
 - (int)artPixelWidth { return [art contents] ? (int)CGImageGetWidth((CGImageRef)[art contents]) : 0; }
 
@@ -1195,7 +1374,7 @@ static NSImage *reflectionOf(NSImage *img)
     int year = [t integer:@"parentYear"] ? (int)[t integer:@"parentYear"] : [t year];
     [artist setString:[t grandparentTitle] ? [t grandparentTitle] : @""];
     [title setString:[t title] ? [t title] : @""];
-    [album setString:year ? [NSString stringWithFormat:@"%@ (%d)", alb, year] : alb];
+    [album setString:year && !hideYear ? [NSString stringWithFormat:@"%@ (%d)", alb, year] : alb];
     [codec setString:[t codec] ? [[t codec] uppercaseString] : @""];
     [rate setString:[t sampleRate] ? [NSString stringWithFormat:@"%g%@", [t sampleRate] / 1000.0,
                                       [t bitDepth] ? [NSString stringWithFormat:@" / %d", [t bitDepth]] : @""] : @""];
@@ -1530,19 +1709,23 @@ static NSImage *reflectionOf(NSImage *img)
         [target toggleRepeatButton:self];
     else if (CGRectContainsPoint(CGRectInset([closeBtn frame], -6, -6), cp))
         [target toggleNowPlaying:self];
+    else if (skipShown && CGRectContainsPoint(CGRectInset([backBtn frame], -6, -6), cp))
+        [target skipBy:-skipBack];
+    else if (skipShown && CGRectContainsPoint(CGRectInset([fwdBtn frame], -6, -6), cp))
+        [target skipBy:skipFwd];
     else if (CGRectContainsPoint(CGRectInset([queueBtn frame], -6, -6), cp))
         [target toggleQueuePanel:self];
     else if (CGRectContainsPoint(CGRectInset([djBtn frame], -6, -6), cp))
         [target showDJMenu:e];
     else if (CGRectContainsPoint(CGRectInset([moreBtn frame], -6, -6), cp))
         [target showMoreMenu:e];
-    else if (CGRectContainsPoint(CGRectInset([volTrack frame], -10, -10), cp)) {
+    else if (!hideVolume && CGRectContainsPoint(CGRectInset([volTrack frame], -10, -10), cp)) {
         draggingVolume = YES;
         [self volumeAt:cp];
     } else if (CGRectContainsPoint(CGRectInset([wave frame], 0, -8), cp))
         [target seekToFraction:(cp.x - [wave frame].origin.x) / [wave frame].size.width];
     else {
-        for (i = 0; i < 5; i++)
+        for (i = 0; i < 5 && !hideCodec; i++)
             if (CGRectContainsPoint(CGRectInset([stars[i] frame], -1, -4), cp)) {
                 int want = (i + 1) * 2;
                 [target rateCurrent:want == rating ? -1 : want];   /* the same star again clears */
@@ -1593,8 +1776,6 @@ static NSImage *reflectionOf(NSImage *img)
         [root addSublayer:shade];
         art = [CALayer layer];
         [art setContentsGravity:kCAGravityResizeAspect];
-        [art setShadowOpacity:0.5];
-        [art setShadowRadius:4];
         [root addSublayer:art];
         title = textLayer(14, YES, 1);
         detail = textLayer(12, NO, 0.7);
@@ -1664,7 +1845,7 @@ static NSImage *reflectionOf(NSImage *img)
 }
 - (void)gotBackdrop:(NSImage *)img
 {
-    [backdrop setContents:(id)SNCGImage(img)];
+    SNApplyBackdrop(backdrop, img);
     SNKick(self);
 }
 

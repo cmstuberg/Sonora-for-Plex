@@ -49,10 +49,23 @@ static void src_release(void *ctx) { [(id)ctx release]; }
     return self;
 }
 
+- (void)setDecision:(NSString *)u headers:(NSDictionary *)h
+{
+    [decision autorelease];
+    decision = [u copy];
+    [headers autorelease];
+    headers = [h retain];
+}
+- (NSString *)decision { return decision; }
+- (NSDictionary *)headers { return headers; }
+- (BOOL)isConversion { return decision != nil; }
+
 - (void)dealloc
 {
     [path release];
     [url release];
+    [decision release];
+    [headers release];
     [super dealloc];
 }
 
@@ -115,6 +128,15 @@ static void src_release(void *ctx) { [(id)ctx release]; }
 
 - (void)setCapBytes:(long long)bytes { cap = bytes; }
 
+- (void)setConversion:(NSString *)codec kbps:(int)kbps
+{
+    [work lock];
+    [convertCodec autorelease];
+    convertCodec = [codec copy];
+    convertKbps = kbps;
+    [work unlockWithCondition:[work condition]];
+}
+
 /* /library/parts/123/1700000000/file.flac -> p123-1700000000.flac */
 - (NSString *)fileForPartKey:(NSString *)key
 {
@@ -142,6 +164,20 @@ static void src_release(void *ctx) { [(id)ctx release]; }
             [byKey setObject:d forKey:key];
         else
             d = [byKey objectForKey:key];
+    }
+    if ((!d || ![d isComplete]) && convertCodec && ![localFiles objectForKey:key]) {   /* Quality: converted */
+        NSString *ck = [NSString stringWithFormat:@"%@@%@%d", key, convertCodec, convertKbps];
+        d = [byKey objectForKey:ck];
+        if (!d) {
+            NSDictionary *c = [client conversionForTrack:t codec:convertCodec kbps:convertKbps];
+            NSString *f = [[[self fileForPartKey:key] stringByDeletingPathExtension]
+                           stringByAppendingFormat:@"-%@%d.%@", convertCodec, convertKbps, [c objectForKey:@"ext"]];
+            if (c) {
+                d = [[[SNDownload alloc] initWithPath:f url:[c objectForKey:@"url"] size:0] autorelease];
+                [d setDecision:[c objectForKey:@"decision"] headers:[c objectForKey:@"headers"]];
+                [byKey setObject:d forKey:ck];
+            }
+        }
     }
     if (!d) {
         d = [[[SNDownload alloc] initWithPath:[self fileForPartKey:key]
@@ -273,9 +309,17 @@ static long long contentLength(PKHTTPResponse *r)
         }
         d = [[wanted objectAtIndex:0] retain];
         keep = [wanted arrayByAddingObjectsFromArray:pinned ? pinned : [NSArray array]];
-        headers = [[[client headers] retain] autorelease];
+        headers = [[([d headers] ? [d headers] : [client headers]) retain] autorelease];
         [work unlockWithCondition:HAVE_WORK];
 
+        if ([d isConversion]) {                  /* the server converts it: ask first; a conversion can't resume */
+            PKHTTPOptions dopt;
+            memset(&dopt, 0, sizeof dopt);
+            dopt.timeout = 30;
+            if (![PKHTTPPerform(@"GET", [d decision], headers, nil, &dopt) ok])
+                NSLog(@"Sonora: the server's conversion decision failed for %@", [[d path] lastPathComponent]);
+            unlink([[d path] fileSystemRepresentation]);
+        }
         /* resume a partial file */
         have = [d available];
         memset(&opt, 0, sizeof opt);

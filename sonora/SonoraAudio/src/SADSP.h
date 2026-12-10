@@ -30,4 +30,20 @@ extern const float sa_eq_freqs[SA_EQ_BANDS];
 void        sa_eq_make(sa_eq_design *d, int rate, const float *gains_db, float preamp_db);
 void        sa_eq_run(const sa_eq_design *d, sa_eq_state *st, float *buf, int frames);
 
+/* A look-ahead peak limiter on interleaved stereo: peaks never pass `ceiling` (linear),
+ * the gain comes down smoothly over the 5 ms before one and recovers over 100 ms. It
+ * delays the audio by its look-ahead. Run it on one thread. */
+#define SA_LIM_MAXLOOK 512
+#define SA_LIM_BLOCK   1024
+typedef struct sa_limiter {
+    int   look, release;                /* frames */
+    float ceiling, env;
+    int   pend;                         /* frames waiting in dl (look, once primed) */
+    float dl[2 * (SA_LIM_MAXLOOK + SA_LIM_BLOCK)];
+    float tgt[SA_LIM_MAXLOOK + SA_LIM_BLOCK];
+    float reduced_db;                   /* deepest reduction lately (for display), dB <= 0 */
+} sa_limiter;
+void sa_limiter_init(sa_limiter *l, int rate, float ceiling);
+void sa_limiter_run(sa_limiter *l, float *buf, int frames);
+
 #endif

@@ -21,6 +21,7 @@
     SNScroller   *bar;
     BOOL          closing;
     NSTextField  *field;            /* askText: a line to type into */
+    id            previous;         /* who had the keys before it showed */
     id            fieldTarget;
     SEL           fieldAction;
 }

@@ -76,13 +76,42 @@ static NSString *glyphFor(NSMenuItem *it)
 
 + (SNSheetView *)current { return shown; }
 
+/* One sheet for the whole session, hidden between menus. A new layer-hosting view per
+ * menu meant a new OpenGL context made and destroyed each time; on the Cube's GeForce
+ * (10.5's driver) that churn is what wedged the driver (CAViewDraw -> gldFinish ->
+ * io_connect_map_memory) seconds after a menu or two. */
+static SNSheetView *spare;
+
 + (SNSheetView *)showMenu:(NSMenu *)m in:(NSView *)root
 {
     SNSheetView *v;
     [shown dismiss];
-    v = [[[SNSheetView alloc] initWithFrame:[root bounds]] autorelease];
-    [v setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
-    [root addSubview:v];                         /* on top of everything */
+    if (!spare) {
+        spare = [[SNSheetView alloc] initWithFrame:[root bounds]];
+        [spare setAutoresizingMask:NSViewWidthSizable | NSViewHeightSizable];
+    }
+    v = spare;
+    [NSObject cancelPreviousPerformRequestsWithTarget:v selector:@selector(hideNow) object:nil];
+    if ([v superview] != root) {                 /* first time, or the window was made again (title bar) */
+        [v removeFromSuperview];
+        [root addSubview:v];                     /* on top of everything */
+    }
+    [v setFrame:[root bounds]];
+    [v->menus removeAllObjects];
+    v->closing = NO;
+    v->hover = -1;
+    [v->hilite setHidden:YES];
+    v->scroll = 0;
+    v->docH = 0;
+    [CATransaction begin];
+    [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
+    [v->dim setOpacity:1];
+    [CATransaction commit];
+    [v setHidden:NO];
+    if ([[root window] firstResponder] != v) {          /* (reopened while open: keep the one from before) */
+        [v->previous release];
+        v->previous = [[[root window] firstResponder] retain];
+    }
     [v->menus addObject:m];
     [v render:0];
     [[v window] makeFirstResponder:v];
@@ -161,8 +190,7 @@ static NSString *glyphFor(NSMenuItem *it)
         panel = plainLayer();
         [panel setBackgroundColor:pc];
         [panel setCornerRadius:12];
-        [panel setShadowOpacity:0.6f];
-        [panel setShadowRadius:16];
+        /* (no shadow: Core Animation would draw it through an offscreen buffer) */
         [root addSublayer:panel];
         title = label(15, NO, 0.95f);
         [title setAlignmentMode:kCAAlignmentCenter];
@@ -396,11 +424,25 @@ static NSString *glyphFor(NSMenuItem *it)
     [panel setPosition:CGPointMake([panel position].x, [panel position].y - panelH - 20)];
     [CATransaction commit];
     SNKick(self);
-    [[self retain] autorelease];
-    [self performSelector:@selector(removeFromSuperview) withObject:nil afterDelay:0.2
+    [self performSelector:@selector(hideNow) withObject:nil afterDelay:0.2
                   inModes:[NSArray arrayWithObjects:NSDefaultRunLoopMode, NSModalPanelRunLoopMode,
                            NSEventTrackingRunLoopMode, nil]];
     NSLog(@"Sonora: in-window menu closed");
+}
+
+/* closed: hidden (kept for the next menu), the keys back where they were */
+- (void)hideNow
+{
+    /* the keys back first: hiding a view that has them hands them to the window */
+    if ([[self window] firstResponder] == self || [[self window] firstResponder] == [self window]) {
+        id p = previous;
+        if (![p isKindOfClass:[NSView class]] || p == self || [p window] != [self window])
+            p = nil;
+        [[self window] makeFirstResponder:p];
+    }
+    [self setHidden:YES];
+    [previous release];
+    previous = nil;
 }
 
 /* closing: clicks go straight through to what's underneath (never a dead window) */

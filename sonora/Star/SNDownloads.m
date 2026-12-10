@@ -245,6 +245,7 @@ static NSString *megabytes(long long b)
     while ((t = [e nextObject])) {
         NSMutableDictionary *m = [NSMutableDictionary dictionaryWithDictionary:t];
         struct stat st;
+        [m removeObjectForKey:@"headers"];                  /* (they hold the server token: never on disk) */
         /* already here (a refresh): still playable while the rest are checked */
         if (stat([[[t objectForKey:@"file"] stringByAppendingString:@".ok"] fileSystemRepresentation], &st) == 0)
             [m setObject:[NSNumber numberWithBool:YES] forKey:@"done"];
@@ -328,9 +329,14 @@ static NSString *megabytes(long long b)
         } else {
             NSEnumerator *e = [list objectEnumerator];
             PKTrack *t;
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+            BOOL convert = [[ud stringForKey:@"DownloadConvert"] isEqual:@"convert"];
+            NSString *codec = [ud stringForKey:@"ConvertCodec"] ? [ud stringForKey:@"ConvertCodec"] : @"opus";
+            int kbps = [ud integerForKey:@"ConvertKbps"] > 0 ? [ud integerForKey:@"ConvertKbps"] : 256;
             while ((t = [e nextObject]))
                 if ([t itemType] == PKTypeTrack && [t partKey]) {
-                    NSString *ext = [t container] ? [t container] : @"audio";
+                    NSDictionary *conv = convert ? [client conversionForTrack:t codec:codec kbps:kbps] : nil;
+                    NSString *ext = conv ? [conv objectForKey:@"ext"] : ([t container] ? [t container] : @"audio");
                     [plan addObject:[NSDictionary dictionaryWithObjectsAndKeys:[t ratingKey], @"ratingKey",
                                      [t title] ? [t title] : @"", @"title",
                                      [t grandparentTitle] ? [t grandparentTitle] : @"", @"artist",
@@ -340,7 +346,15 @@ static NSString *megabytes(long long b)
                                      [NSNumber numberWithLongLong:[t partSize]], @"size",
                                      [NSNumber numberWithLongLong:(long long)([t duration] * 1000)], @"duration",
                                      [t parentThumb] ? [t parentThumb] : ([t thumb] ? [t thumb] : @""), @"thumb",
-                                     [client fileURLForTrack:t], @"url", [NSNumber numberWithBool:NO], @"done", nil]];
+                                     conv ? [conv objectForKey:@"url"] : [client fileURLForTrack:t], @"url",
+                                     [NSNumber numberWithBool:NO], @"done", nil]];
+                    if (conv) {                          /* Download Quality: Converted */
+                        NSMutableDictionary *last = [NSMutableDictionary dictionaryWithDictionary:[plan lastObject]];
+                        [last setObject:[conv objectForKey:@"decision"] forKey:@"decision"];
+                        [last setObject:[conv objectForKey:@"headers"] forKey:@"headers"];
+                        [last setObject:[NSNumber numberWithLongLong:0] forKey:@"size"];
+                        [plan replaceObjectAtIndex:[plan count] - 1 withObject:last];
+                    }
                 }
             [self performSelectorOnMainThread:@selector(gotTracks:) withObject:[NSArray arrayWithObjects:k, plan, nil]
                                 waitUntilDone:YES];
@@ -358,7 +372,14 @@ static NSString *megabytes(long long b)
                     opt.timeout = 1800;
                     opt.writeToFile = [part fileSystemRepresentation];
                     unlink([part fileSystemRepresentation]);
-                    r = PKHTTPPerform(@"GET", [t objectForKey:@"url"], headers, nil, &opt);
+                    if ([t objectForKey:@"decision"]) {     /* converted: the decision first, its own headers */
+                        PKHTTPOptions dopt;
+                        memset(&dopt, 0, sizeof dopt);
+                        dopt.timeout = 30;
+                        PKHTTPPerform(@"GET", [t objectForKey:@"decision"], [t objectForKey:@"headers"], nil, &dopt);
+                    }
+                    r = PKHTTPPerform(@"GET", [t objectForKey:@"url"], [t objectForKey:@"headers"] ? [t objectForKey:@"headers"] : headers,
+                                      nil, &opt);
                     if ([r ok] && rename([part fileSystemRepresentation], [f fileSystemRepresentation]) == 0) {
                         [[NSData data] writeToFile:[f stringByAppendingString:@".ok"] atomically:NO];
                         ok = YES;

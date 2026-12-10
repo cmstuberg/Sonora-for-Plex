@@ -12,6 +12,14 @@
 
 static NSString *itemID(PKItem *t) { return [t string:@"playQueueItemID"]; }
 
+/* a song's place in a queue, which a refreshed copy of the queue keeps (a song played from
+ * downloads has none: its ratingKey and its place in that list) */
+static NSString *songID(PKTrack *t)
+{
+    NSString *q = itemID(t);
+    return q ? q : [NSString stringWithFormat:@"%@#%p", [t ratingKey], t];
+}
+
 @interface SNPlayer (Private)
 - (void)tick:(NSTimer *)t;
 - (void)adoptAndPlay:(NSDictionary *)mc;
@@ -545,6 +553,80 @@ static NSString *deviceString(AudioDeviceID d, AudioDevicePropertyID prop)
     return sa_engine_set_output_device(engine, dev, err, sizeof err) == 0;
 }
 
+- (void)setLimiter:(BOOL)on
+{
+    if (!engine)
+        return;
+    sa_engine_set_limiter(engine, on);
+    /* the leveling gains depend on it: open the playing song again where it is */
+    if ((status.state == SA_PLAYING || status.state == SA_PAUSED) && [self currentTrack])
+        sa_engine_seek(engine, status.position);
+}
+
+- (void)setSpeed:(double)s
+{
+    if (!engine || s == speed)
+        return;
+    speed = s;
+    sa_engine_set_speed(engine, s);
+    if ((status.state == SA_PLAYING || status.state == SA_PAUSED) && [self currentTrack])
+        sa_engine_seek(engine, status.position);
+}
+
+- (double)speed { return speed > 0 ? speed : 1; }
+
+- (void)preview:(PKTrack *)t
+{
+    SNDownload *d;
+    sa_track st;
+    char err[160];
+    double dur = [t duration];
+    [self stopPreview];
+    if (!t || !(d = [cache downloadForTrack:t]) || !(previewEngine = sa_engine_create(0, 0, err, sizeof err)))
+        return;
+    previewTrack = [t retain];
+    previewResume = status.state == SA_PLAYING;
+    if (previewResume && engine)
+        sa_engine_pause(engine);
+    memset(&st, 0, sizeof st);
+    st.path = [[d path] fileSystemRepresentation];
+    st.source = [d source];
+    st.gain_db = [t hasLoudness] ? [t gain] : SA_NO_GAIN;
+    st.peak = [t hasLoudness] ? [t peak] : 0;
+    sa_engine_set_leveling(previewEngine, leveling, preamp);
+    sa_engine_append(previewEngine, &st);
+    [cache prioritize:[NSArray arrayWithObject:d]];
+    sa_engine_play_index(previewEngine, 0, dur > 60 ? dur / 2 - 15 : 0);
+    [self performSelector:@selector(stopPreview) withObject:nil afterDelay:30];
+}
+
+- (void)stopPreview
+{
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(stopPreview) object:nil];
+    if (!previewEngine)
+        return;
+    sa_engine_destroy(previewEngine);
+    previewEngine = NULL;
+    [previewTrack release];
+    previewTrack = nil;
+    [self prioritizeDownloads];
+    if (previewResume && engine)
+        sa_engine_resume(engine);
+    previewResume = NO;
+}
+
+- (PKTrack *)previewing { return previewTrack; }
+
+- (void)skipBy:(double)seconds
+{
+    double to = status.position + seconds, d = [[self currentTrack] duration] > 0 ? [[self currentTrack] duration] : status.duration;
+    if (to < 0)
+        to = 0;
+    if (d > 0 && to > d - 1)
+        to = d - 1;
+    [self seekTo:to];
+}
+
 - (void)setLeveling:(BOOL)on preamp:(double)db
 {
     BOOL changed = on != leveling || db != preamp;
@@ -572,10 +654,14 @@ static NSString *deviceString(AudioDeviceID d, AudioDevicePropertyID prop)
     if (status.index >= 0 && status.index < (int)[engineItems count])
         current = status.index;
 
-    if (current != was && status.state == SA_PLAYING) {
+    /* a new song: by the song itself, not its place in the queue (a jump in Up Next, or a
+     * new queue starting at the same place, sets `current` before this sees it) */
+    if (status.state == SA_PLAYING && [self currentTrack] && ![songID([self currentTrack]) isEqual:announced]) {
         /* the last track played to its end: report that, so the server counts the play */
         if (prev && was >= 0 && current == was + 1)
             [self report:@"stopped" track:prev time:prevDur];
+        [announced release];
+        announced = [songID([self currentTrack]) copy];
         [self report:@"playing" track:[self currentTrack] time:status.position];
         [self prioritizeDownloads];
         [delegate playerTrackChanged:self];

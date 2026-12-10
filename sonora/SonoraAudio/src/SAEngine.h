@@ -89,6 +89,13 @@ void       sa_engine_set_crossfade(sa_engine *eng, double seconds);
 
 /* Output volume 0..1, applied at once (in the render callback). */
 void       sa_engine_set_volume(sa_engine *eng, float volume);
+/* Limiter: a look-ahead limiter at the output (after the equalizer) keeps peaks under
+ * -1 dBFS. With it on, leveling may push peaks up to 6 dB over and the equalizer keeps
+ * no headroom: louder, the limiter catches the rest. Off by default. */
+void       sa_engine_set_limiter(sa_engine *eng, int on);
+/* Playback speed 0.5-2.0, pitch kept (atempo). Takes effect at the next (re)start:
+ * sa_engine_seek to the position to hear it at once. Positions stay in track time. */
+void       sa_engine_set_speed(sa_engine *eng, double speed);
 /* Equalizer: SA_EQ_BANDS gains in dB (SADSP.h), preamp in dB; on 0 or gains NULL: off.
  * Takes effect at once (it runs as the audio leaves the ring). */
 void       sa_engine_set_eq(sa_engine *eng, int on, const float *gains_db, float preamp_db);

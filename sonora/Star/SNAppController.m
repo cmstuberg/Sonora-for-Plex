@@ -210,6 +210,10 @@ static NSString *mmss(double s)
 - (void)rememberPlayed:(id)item;
 - (NSArray *)recentlyPlayedWith:(NSArray *)server section:(NSString *)sec;
 - (void)woke:(NSNotification *)n;
+- (NSArray *)homeHubsInOrder:(NSArray *)hubs section:(NSString *)sec;
+- (NSArray *)serverRecentAlbums:(NSString *)sec;
+- (void)shelfAction:(id)sender;
+- (NSString *)nearRadioPath:(PKItem *)it;
 @end
 
 @implementation SNAppController
@@ -1009,13 +1013,68 @@ static NSString *minutes(NSArray *tracks)
 /* Home: the server's hubs, as Plexamp lists them. Each has a header (with a ">" to the
  * whole list when there is one) over a row of tiles that scrolls sideways; tracks are a
  * short list. Stations include the Style, Mood and Decade pickers. */
+/* The server's rotating shelves change their titles on every load ("Most Played in July",
+ * then "...in September"): the editor names them as Plexamp does */
+static NSString *shelfName(NSString *ident, NSString *title)
+{
+    NSString *names[][2] = {
+        { @"music.recent.artist.", @"More by \u2026 (artist)" }, { @"music.top.period.", @"Top Albums from \u2026 (period)" },
+        { @"music.recent.genre.", @"More in \u2026 (genre)" },   { @"music.popular.", @"Most Played in \u2026 (month)" },
+        { @"music.vault.", @"Haven't Played in \u2026 (a while)" }, { @"music.recent.label.", @"More from \u2026 (record label)" },
+        { @"music.touring.", @"Artists on Tour" } };
+    int i;
+    for (i = 0; i < (int)(sizeof names / sizeof names[0]); i++)
+        if ([ident isEqual:names[i][0]])
+            return names[i][1];
+    return title;
+}
+
+/* Settings > Experience > Home Screen: the shelves this library has (remembered for the
+ * settings page), in the order chosen, less the hidden ones (worker thread) */
+- (NSArray *)homeHubsInOrder:(NSArray *)hubs section:(NSString *)sec
+{
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSDictionary *layout = [[ud dictionaryForKey:@"HomeLayout"] objectForKey:sec];
+    NSArray *order = [layout objectForKey:@"order"], *hidden = [layout objectForKey:@"hidden"];
+    NSMutableArray *seen = [NSMutableArray array], *out = [NSMutableArray array];
+    NSMutableDictionary *byId = [NSMutableDictionary dictionary], *allSeen;
+    NSEnumerator *e = [hubs objectEnumerator];
+    NSDictionary *h;
+    NSString *ident;
+    while ((h = [e nextObject])) {
+        ident = [h objectForKey:@"hubIdentifier"];
+        if (![ident isKindOfClass:[NSString class]] || ![[h objectForKey:@"title"] isKindOfClass:[NSString class]])
+            continue;
+        ident = [ident stringByTrimmingCharactersInSet:[NSCharacterSet decimalDigitCharacterSet]];   /* "music.mixes.6" -> "music.mixes." */
+        [byId setObject:h forKey:ident];
+        [seen addObject:[NSDictionary dictionaryWithObjectsAndKeys:ident, @"id", shelfName(ident, [h objectForKey:@"title"]), @"title", nil]];
+    }
+    allSeen = [NSMutableDictionary dictionaryWithDictionary:[ud dictionaryForKey:@"HomeHubsSeen"]];
+    [allSeen setObject:seen forKey:sec];
+    [ud setObject:allSeen forKey:@"HomeHubsSeen"];
+    e = [order objectEnumerator];                       /* the chosen order first */
+    while ((ident = [e nextObject]))
+        if ([byId objectForKey:ident] && ![hidden containsObject:ident]) {
+            [out addObject:[byId objectForKey:ident]];
+            [byId removeObjectForKey:ident];
+        }
+    e = [seen objectEnumerator];                        /* then any new ones, as the server has them */
+    while ((h = [e nextObject])) {
+        ident = [h objectForKey:@"id"];
+        if ([byId objectForKey:ident] && ![hidden containsObject:ident])
+            [out addObject:[byId objectForKey:ident]];
+    }
+    return out;
+}
+
 - (void)buildHome:(NSMutableArray *)secs section:(NSString *)sec
 {
     NSDictionary *q = [NSDictionary dictionaryWithObjectsAndKeys:@"16", @"count", @"1", @"includeStations",
                        @"1", @"includeStationDirectories", @"1", @"includeMyMixes", @"1", @"includeLibraryPlaylists",
                        @"Similar,Mood", @"excludeElements", nil];
     NSDictionary *mc = [[session client] request:@"GET" path:[NSString stringWithFormat:@"/hubs/sections/%@", sec] query:q];
-    NSEnumerator *e = [[mc objectForKey:@"Hub"] objectEnumerator];
+    NSArray *hubs = [self homeHubsInOrder:[mc objectForKey:@"Hub"] section:sec];
+    NSEnumerator *e = [hubs objectEnumerator];
     NSDictionary *hub;
     while ((hub = [e nextObject])) {
         NSArray *items = [PKItem itemsFromContainer:hub];
@@ -1024,7 +1083,8 @@ static NSString *minutes(NSArray *tracks)
         if (![items count] || [type isEqual:@"clip"])
             continue;
         h = header([hub objectForKey:@"title"], nil);
-        if ([key length] && ![type isEqual:@"station"])
+        if ([key length] && ![type isEqual:@"station"] &&
+            ![[hub objectForKey:@"hubIdentifier"] hasPrefix:@"music.recent.played"])   /* (the server's full list is artists only) */
             h->moreKey = [[NSString stringWithFormat:@"%@|%@", type, key] copy];
         [secs addObject:h];
         if ([[hub objectForKey:@"hubIdentifier"] hasPrefix:@"music.recent.played"]) {   /* everything played, not just artists */
@@ -1059,7 +1119,13 @@ static NSString *minutes(NSArray *tracks)
     NSString *type = bar.location != NSNotFound ? [spec substringToIndex:bar.location] : @"";
     NSString *key = bar.location != NSNotFound ? [spec substringFromIndex:NSMaxRange(bar)] : spec;
     int total = 0;
-    NSDictionary *mc = [[session client] request:@"GET" path:key query:nil start:0 size:400 total:&total];
+    int size = 400;
+    NSDictionary *mc;
+    if ([key rangeOfString:@"sort=viewCount:desc"].location != NSNotFound && [key rangeOfString:@"viewCount>=1"].location != NSNotFound) {
+        int top = [[NSUserDefaults standardUserDefaults] integerForKey:@"TopPlaysSize"];   /* Settings: Top Plays List Size */
+        size = top > 0 ? top : 25;
+    }
+    mc = [[session client] request:@"GET" path:key query:nil start:0 size:size total:&total];
     NSArray *items = mc ? [PKItem itemsFromContainer:mc] : nil;
     if (![items count] && [[mc objectForKey:@"Hub"] count])      /* some answer with a hub */
         items = [PKItem itemsFromContainer:[[mc objectForKey:@"Hub"] objectAtIndex:0]];
@@ -2167,6 +2233,7 @@ static SNSection *rows(NSArray *items)
     if (![key length])
         return;
     [session setSecret:key account:pendingKeyAccount];
+    [self forgetKeyState];
     [browser setStatus:@"API key saved in your keychain"];
     if ([[browser page]->ident isEqual:@"sage"] || [[browser page]->ident isEqual:@"settings"] ||
         [[browser page]->ident isEqual:@"aisettings"])
@@ -2383,6 +2450,7 @@ static NSString *keyFileName(NSString *account) { return [account stringByAppend
     if ([a isEqual:@"aisettings"])
         [self push:[SNPage page:@"aisettings" title:@"Sonic Sage & AI DJ" tab:tab]];
     else if ([a hasPrefix:@"sage-model:"]) {
+        [self forgetKeyState];
         [[NSUserDefaults standardUserDefaults] setObject:[a substringFromIndex:11] forKey:@"SageModel"];
         [self load:p];
     } else if ([a hasPrefix:@"key-enter:"])
@@ -2394,6 +2462,7 @@ static NSString *keyFileName(NSString *account) { return [account stringByAppend
             [NSThread detachNewThreadSelector:@selector(keyTestThread:) toTarget:self
                                    withObject:[NSArray arrayWithObjects:k, [NSNumber numberWithBool:[acct isEqual:@"claude-api-key"]], nil]];
     } else if ([a hasPrefix:@"key-remove:"]) {
+        [self forgetKeyState];
         [session removeSecret:[a substringFromIndex:11]];
         [browser setStatus:@"Key removed from your keychain"];
         [self load:p];
@@ -3029,7 +3098,9 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
                                           [first bitDepth] ? [NSString stringWithFormat:@" / %d", [first bitDepth]] : @""]
                                        : [[first codec] uppercaseString];
         s = [SNSection kind:SNSecFooter title:[bits componentsJoinedByString:@" \u2013 "] items:nil];
-        s->detail = [badge copy];
+        if (![[NSUserDefaults standardUserDefaults] objectForKey:@"CodecBadges"] ||
+            [[NSUserDefaults standardUserDefaults] boolForKey:@"CodecBadges"])
+            s->detail = [badge copy];
         [secs addObject:s];
     }
     if ([[album string:@"summary"] length]) {
@@ -3149,6 +3220,8 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
 - (void)rememberPlayed:(id)item
 {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if ([ud boolForKey:@"ShowFullPlayer"] && !nowShown)        /* Settings > Player > Show Full Player */
+        [self performSelector:@selector(toggleNowPlaying:) withObject:nil afterDelay:0.3];
     NSString *sec = [[self section] key], *type, *key, *thumb;
     NSMutableDictionary *all, *d;
     NSMutableArray *list;
@@ -3195,6 +3268,7 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
     for (i = (int)[list count] - 1; i >= 0; i--)
         if ([[[list objectAtIndex:i] objectForKey:@"key"] isEqual:key])
             [list removeObjectAtIndex:i];
+    [d setObject:[NSNumber numberWithDouble:[[NSDate date] timeIntervalSince1970]] forKey:@"at"];
     [list insertObject:d atIndex:0];
     while ([list count] > 30)
         [list removeLastObject];
@@ -3203,9 +3277,82 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
 }
 
 /* Home's Recently Played: what this Mac played, then the server's artists (worker thread) */
+static int newestFirst(id a, id b, void *ctx)
+{
+    double x = [[a objectForKey:@"at"] doubleValue], y = [[b objectForKey:@"at"] doubleValue];
+    return x > y ? NSOrderedAscending : (x < y ? NSOrderedDescending : NSOrderedSame);
+}
+
+/* Sync Recent Plays: the albums the server saw you play on any player (its play history,
+ * your account only), as RecentPlays entries with their time (worker thread) */
+- (NSArray *)serverRecentAlbums:(NSString *)sec
+{
+    NSDictionary *mc = [[session client] request:@"GET" path:@"/status/sessions/history/all"
+                                           query:[NSDictionary dictionaryWithObjectsAndKeys:@"viewedAt:desc", @"sort", sec, @"librarySectionID",
+                                                  @"1", @"accountID", @"0", @"X-Plex-Container-Start", @"300", @"X-Plex-Container-Size", nil]];
+    NSArray *plays = [mc objectForKey:@"Metadata"];
+    NSMutableArray *out = [NSMutableArray array];
+    NSMutableSet *seen = [NSMutableSet set];
+    int i = 0, n = (int)[plays count];
+    /* an album counts only when it was played as an album: three or more of its songs in a
+     * row (a mix's or a radio's songs come one album at a time, so they don't) */
+    while (i < n && [out count] < 30) {
+        NSDictionary *m = [plays objectAtIndex:i];
+        NSString *pk = [m objectForKey:@"parentKey"];
+        int run = 1;
+        while (i + run < n && [pk isKindOfClass:[NSString class]] &&
+               [[[plays objectAtIndex:i + run] objectForKey:@"parentKey"] isEqual:pk])
+            run++;
+        if ([pk isKindOfClass:[NSString class]] && run >= 3 && ![seen containsObject:pk]) {
+            NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObjectsAndKeys:@"album", @"type", [pk lastPathComponent], @"ratingKey",
+                                      [pk stringByAppendingString:@"/children"], @"key", nil];
+            [seen addObject:pk];
+            if ([[m objectForKey:@"parentTitle"] isKindOfClass:[NSString class]])
+                [d setObject:[m objectForKey:@"parentTitle"] forKey:@"title"];
+            if ([[m objectForKey:@"grandparentTitle"] isKindOfClass:[NSString class]])
+                [d setObject:[m objectForKey:@"grandparentTitle"] forKey:@"parentTitle"];
+            if ([[m objectForKey:@"parentThumb"] isKindOfClass:[NSString class]])
+                [d setObject:[m objectForKey:@"parentThumb"] forKey:@"thumb"];
+            if ([m objectForKey:@"viewedAt"])
+                [d setObject:[NSNumber numberWithDouble:[[m objectForKey:@"viewedAt"] doubleValue]] forKey:@"at"];
+            [out addObject:d];
+        }
+        i += run;
+    }
+    return out;
+}
+
 - (NSArray *)recentlyPlayedWith:(NSArray *)server section:(NSString *)sec
 {
     NSArray *mine = [[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"RecentPlays"] objectForKey:sec];
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"SyncRecentPlays"] && !offline) {   /* and other players' */
+        NSMutableArray *both = [NSMutableArray array], *keep = [NSMutableArray array];
+        NSMutableSet *keys = [NSMutableSet set];
+        NSEnumerator *me = [mine objectEnumerator];
+        NSDictionary *x;
+        double now = [[NSDate date] timeIntervalSince1970];
+        int i = 0;
+        while ((x = [me nextObject])) {                 /* entries from before times were kept: recent, in their order */
+            NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:x];
+            if (![d objectForKey:@"at"])
+                [d setObject:[NSNumber numberWithDouble:now - 600 * (i + 1)] forKey:@"at"];
+            [both addObject:d];
+            i++;
+        }
+        {   /* the server's history: albums only, so at most half the shelf; what this Mac started
+             * (mixes, stations, playlists) keeps its place among them */
+            NSArray *srv = [self serverRecentAlbums:sec];
+            [both addObjectsFromArray:[srv count] > 12 ? [srv subarrayWithRange:NSMakeRange(0, 12)] : srv];
+        }
+        [both sortUsingFunction:newestFirst context:NULL];
+        me = [both objectEnumerator];
+        while ((x = [me nextObject]))
+            if (![keys containsObject:[x objectForKey:@"key"] ? [x objectForKey:@"key"] : @""]) {
+                [keys addObject:[x objectForKey:@"key"] ? [x objectForKey:@"key"] : @""];
+                [keep addObject:x];
+            }
+        mine = keep;
+    }
     NSMutableArray *out = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
     NSEnumerator *e = [mine objectEnumerator];
@@ -3219,10 +3366,11 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
         if ([d objectForKey:@"key"])
             [seen addObject:[d objectForKey:@"key"]];
     }
-    e = [server objectEnumerator];
-    while ((it = [e nextObject]) && [out count] < 24)
-        if (![seen containsObject:[it ratingKey] ? [it ratingKey] : @""])
+    if (![out count]) {                                 /* nothing of ours yet (a new install): the server's */
+        e = [server objectEnumerator];
+        while ((it = [e nextObject]) && [out count] < 24)
             [out addObject:it];
+    }
     return out;
 }
 
@@ -3230,6 +3378,8 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
 {
     if (!it)
         return;
+    if ([[it typeName] isEqual:@"playlist"] && [[it key] hasPrefix:@"/library/sections/"] && ![it string:@"radio"])
+        shuffle = YES;                                  /* a mix is always shuffled */
     [self rememberPlayed:it];
     if ([it itemType] == PKTypeTrack && [it string:@"parentRatingKey"]) {
         /* a track: play its album from there, like Plexamp */
@@ -3299,8 +3449,10 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
         return;
     }
     if ([self playsDirectly:item]) {
+        /* a mix (a library query) plays shuffled, as it's meant to; a station picks its own order */
+        BOOL mix = [[item key] hasPrefix:@"/library/sections/"] && ![item string:@"radio"];
         [self rememberPlayed:item];
-        [player playURI:[[session client] libraryURIForKey:[item key]] shuffle:NO startAt:nil];
+        [player playURI:[[session client] libraryURIForKey:[item key]] shuffle:mix startAt:nil];
         return;
     }
     if ([item itemType] == PKTypeTrack) {
@@ -3334,7 +3486,11 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
     PKItem *it = hero ? hero->payload : p->item;
     if ([action isEqual:@"play"] || [action isEqual:@"shuffle"])
         [self play:it shuffle:[action isEqual:@"shuffle"]];
-    else if ([action isEqual:@"radio"]) {
+    else if ([action isEqual:@"radio"] && it && ([[[NSUserDefaults standardUserDefaults] stringForKey:@"RadioDegrees"] isEqual:@"0"] ||
+                                                 [[[NSUserDefaults standardUserDefaults] stringForKey:@"RadioDegrees"] isEqual:@"1"])) {
+        [browser setStatus:@"Radio, as close as Settings > Radio says"];
+        [NSThread detachNewThreadSelector:@selector(radioThread:) toTarget:self withObject:it];
+    } else if ([action isEqual:@"radio"]) {
         if (hero->detail) {
             [self rememberPlayed:[NSDictionary dictionaryWithObjectsAndKeys:@"playlist", @"type", hero->detail, @"key",
                                   [NSString stringWithFormat:@"%@ Radio", [it title] ? [it title] : @""], @"title",
@@ -3373,11 +3529,44 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
 }
 
 /* Radio from an artist, album or track: the station the server lists for it */
+/* Settings > Playback > Radio > Degrees of Separation, for an artist's (or a song's or
+ * album's artist's) radio: "0" the artist alone, "1" with the artists like it; nil: the
+ * server's own station (worker thread) */
+- (NSString *)nearRadioPath:(PKItem *)it
+{
+    NSString *deg = [[NSUserDefaults standardUserDefaults] stringForKey:@"RadioDegrees"], *artist, *sec = [[self section] key];
+    NSMutableArray *ids;
+    if (![deg isEqual:@"0"] && ![deg isEqual:@"1"])
+        return nil;
+    artist = [it itemType] == PKTypeArtist ? [it ratingKey] :
+             ([it itemType] == PKTypeTrack ? [it string:@"grandparentRatingKey"] : [it string:@"parentRatingKey"]);
+    if (!artist || !sec)
+        return nil;
+    ids = [NSMutableArray arrayWithObject:artist];
+    if ([deg isEqual:@"1"]) {
+        NSDictionary *mc = [[session client] request:@"GET" path:[NSString stringWithFormat:@"/library/metadata/%@/similar?limit=12", artist]
+                                               query:nil];
+        NSEnumerator *e = [[PKItem itemsFromContainer:mc] objectEnumerator];
+        PKItem *a;
+        while ((a = [e nextObject]))
+            if ([a itemType] == PKTypeArtist && [a ratingKey])
+                [ids addObject:[a ratingKey]];
+    }
+    return [NSString stringWithFormat:@"/library/sections/%@/all?type=10&artist.id=%@", sec, [ids componentsJoinedByString:@","]];
+}
+
 - (void)radioThread:(PKItem *)it
 {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
-    NSDictionary *mc = [[session client] request:@"GET" path:[NSString stringWithFormat:@"/library/metadata/%@", [it ratingKey]]
-                                           query:[NSDictionary dictionaryWithObject:@"1" forKey:@"includeStations"]];
+    NSString *near = [self nearRadioPath:it];
+    NSDictionary *mc;
+    if (near) {
+        [self performSelectorOnMainThread:@selector(gotRadio:) withObject:[@"shuffle:" stringByAppendingString:near] waitUntilDone:NO];
+        [pool release];
+        return;
+    }
+    mc = [[session client] request:@"GET" path:[NSString stringWithFormat:@"/library/metadata/%@", [it ratingKey]]
+                             query:[NSDictionary dictionaryWithObject:@"1" forKey:@"includeStations"]];
     NSDictionary *md = [[mc objectForKey:@"Metadata"] lastObject];
     NSString *key = [[[[md objectForKey:@"Stations"] objectForKey:@"Metadata"] lastObject] objectForKey:@"key"];
     if (!key && [[md objectForKey:@"Stations"] isKindOfClass:[NSArray class]])
@@ -3388,7 +3577,9 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
 
 - (void)gotRadio:(id)key
 {
-    if ([key isKindOfClass:[NSString class]])
+    if ([key isKindOfClass:[NSString class]] && [key hasPrefix:@"shuffle:"])    /* the artist (and like ones), shuffled */
+        [player playURI:[[session client] libraryURIForKey:[key substringFromIndex:8]] shuffle:YES startAt:nil];
+    else if ([key isKindOfClass:[NSString class]])
         [player playURI:[[session client] libraryURIForKey:key] shuffle:NO startAt:nil];
     else
         [browser setStatus:@"No radio station for this one."];
@@ -3411,6 +3602,17 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
 }
 
 - (void)browserEQ:(SNSection *)s done:(BOOL)done { [self settingsEQ:s done:done]; }
+
+- (void)browserPreview:(PKTrack *)t
+{
+    if ([[[player previewing] ratingKey] isEqual:[t ratingKey]]) {     /* the same one again: stop */
+        [player stopPreview];
+        [browser setStatus:@"Preview stopped"];
+        return;
+    }
+    [player preview:t];
+    [browser setStatus:[NSString stringWithFormat:@"Previewing \u201C%@\u201D for 30 s (click again to stop)", [t title]]];
+}
 
 - (void)resetPlaylists
 {
@@ -3585,6 +3787,15 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
  * down. The bar is hidden while it's up (the same thing twice otherwise). */
 - (void)nowPlayingSettled
 {
+    /* where it should be now, whatever the slide did (on the Cube it can stop short when
+     * something holds the app up mid-way, leaving the player partly off the bottom) */
+    NSRect content = [[window contentView] bounds];
+    NSRect want = nowShown ? content : NSMakeRect(0, -content.size.height, content.size.width, content.size.height);
+    if (!NSEqualRects([nowView frame], want)) {
+        NSLog(@"Sonora: Now Playing stopped at %@ on its way %@: put in place", NSStringFromRect([nowView frame]),
+              nowShown ? @"up" : @"down");
+        [nowView setFrame:want];
+    }
     if (nowShown)
         [nowBar setHidden:YES];
     else {
@@ -3619,6 +3830,8 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
           NSStringFromRect([nowView frame]), [nowView isHidden], NSStringFromRect(content));
     [self performSelector:@selector(nowPlayingSettled) withObject:nil afterDelay:0.4];
 }
+
+- (void)skipBy:(double)seconds { [player skipBy:seconds]; }
 
 - (void)toggleShuffleButton:(id)sender
 {
@@ -3884,6 +4097,14 @@ static NSArray *pickSome(NSArray *from, int n, NSArray *skip, NSString *artistTo
     [self djTrackChanged:t];
     [nowBar showTrack:t];
     [nowView showTrack:t];
+    [self applyNowPlayingOptions];                     /* the skip buttons follow the track's length */
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"LongForm"] && [t duration] > 20 * 60) {
+        double at = [[[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"LongFormPositions"] objectForKey:[t ratingKey]] doubleValue];
+        if (at > 30 && at < [t duration] - 60) {        /* where you left it */
+            [player seekTo:at];
+            [browser setStatus:[NSString stringWithFormat:@"Carrying on from %d:%02d", (int)at / 60, (int)at % 60]];
+        }
+    }
     if ([ratings objectForKey:[t ratingKey]])
         [nowView setRating:[[ratings objectForKey:[t ratingKey]] intValue]];
     [nowView setQueue:[p items] current:[p currentItemIndex]];
@@ -4011,22 +4232,39 @@ static NSString *jsString(NSString *s)
 
 /* back from the screen saver or sleep: the pictures again, once the screen has settled
  * (on the Cube's card the art came back blurry otherwise) */
+/* Off the screen while the screen saver runs or the Mac sleeps: the window too, not just
+ * its views. A window of layer-backed views keeps an OpenGL surface even with nothing to
+ * draw, and on the Cube's GeForce the screen saver froze beside it (Sonora idle, its views
+ * already hidden). Music plays on; the window comes back as it was. */
+static BOOL windowRested;
+
 - (void)rest:(NSNotification *)n
 {
-    NSLog(@"Sonora: %@: drawing stops until it's over", [n name]);
+    NSLog(@"Sonora: %@: off the screen until it's over", [n name]);
     [root setHidden:YES];
+    if ([window isVisible] && !windowRested) {
+        windowRested = YES;
+        [window orderOut:nil];
+    }
 }
 
 - (void)wokeIfResting:(NSNotification *)n
 {
-    if ([root isHidden])
+    if ([root isHidden] || windowRested)
         [self woke:n];
 }
 
 - (void)woke:(NSNotification *)n
 {
+    if (windowRested) {
+        windowRested = NO;
+        if ([NSApp isActive])
+            [window makeKeyAndOrderFront:nil];
+        else
+            [window orderFront:nil];
+    }
     if ([root isHidden]) {
-        NSLog(@"Sonora: %@: drawing again", [n name]);
+        NSLog(@"Sonora: %@: back on the screen", [n name]);
         [root setHidden:NO];
     }
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(refreshArtNow) object:nil];
@@ -4076,11 +4314,37 @@ static NSString *jsString(NSString *s)
     if ([self barWanted] != (NSMinY([browser frame]) > 0))
         [self layoutMain];
     [self updateWidget:NO];
-    [nowBar showStatus:st duration:dur];
-    if (nowShown)
-        [nowView showStatus:st duration:dur];
+    {   /* redraw only when what's shown changes (the second, the state, the track): every
+         * redraw goes through the graphics driver, which waits on the card (gldFinish) */
+        static int lastSecond = -1, lastState = -1, lastIndex = -2;
+        static BOOL lastNow;
+        int sec = (int)st->position;
+        if (sec != lastSecond || (int)st->state != lastState || st->index != lastIndex || nowShown != lastNow) {
+            lastSecond = sec;
+            lastState = (int)st->state;
+            lastIndex = st->index;
+            lastNow = nowShown;
+            [nowBar showStatus:st duration:dur];
+            if (nowShown)
+                [nowView showStatus:st duration:dur];
+        }
+    }
     if (st->state == SA_PLAYING && t && st->underruns)
         [browser setStatus:[NSString stringWithFormat:@"%u underruns", st->underruns]];
+    if (st->state == SA_PLAYING && t && [t duration] > 20 * 60 && [[NSUserDefaults standardUserDefaults] boolForKey:@"LongForm"]) {
+        static double saved;                            /* Long-form: where it is, every 10 s */
+        double now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - saved > 10) {
+            NSMutableDictionary *pos = [NSMutableDictionary dictionaryWithDictionary:
+                                        [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"LongFormPositions"]];
+            saved = now;
+            if (st->position > [t duration] - 60)
+                [pos removeObjectForKey:[t ratingKey]];
+            else
+                [pos setObject:[NSNumber numberWithDouble:st->position] forKey:[t ratingKey]];
+            [[NSUserDefaults standardUserDefaults] setObject:pos forKey:@"LongFormPositions"];
+        }
+    }
     if (st->state == SA_ENDED && !queueEnded) {
         queueEnded = YES;
         [self queueEnded];
@@ -4502,7 +4766,7 @@ static NSString *jsString(NSString *s)
                                           arguments:[NSArray array]] retain];
     } else if (step == 2 && t >= 22) {
         step++;
-        NSLog(@"TEST during the saver: Sonora's views hidden %d", [root isHidden]);
+        NSLog(@"TEST during the saver: Sonora's views hidden %d, window on screen %d", [root isHidden], [window isVisible]);
     } else if (step == 3 && t >= 40) {
         step++;
         [saver terminate];
@@ -4512,7 +4776,8 @@ static NSString *jsString(NSString *s)
     } else if (step == 4 && t >= 46) {
         step++;
         [self shot:@"v-02-after"];
-        NSLog(@"TEST after the saver: views hidden %d, cover %d px wide", [root isHidden], [nowView artPixelWidth]);
+        NSLog(@"TEST after the saver: views hidden %d, window on screen %d, cover %d px wide", [root isHidden], [window isVisible],
+              [nowView artPixelWidth]);
         [self testLog:@"after the screen saver"];
         [self stop:nil];
     } else if (step == 5 && t >= 48) {
@@ -4528,6 +4793,335 @@ static NSString *jsString(NSString *s)
     NSLog(@"TEST queue: shown %d tab %d, items %d current %d, related for %@, now %@ bar hidden %d",
           [nowView queueShown], [nowView queueTab], (int)[[player items] count], [player currentItemIndex],
           relatedFor, NSStringFromRect([nowView frame]), [nowBar isHidden]);
+}
+
+/* Up Next: a double-click shows the new song in Now Playing; so does a new album's first */
+- (void)jumpTick:(NSTimer *)timer
+{
+    double t = [NSDate timeIntervalSinceReferenceDate] - testStart;
+    static int step = 0;
+    static double at = 0;
+    if (t < at)
+        return;
+    switch (step++) {
+    case 0: at = 6; break;
+    case 1:
+        [player playURI:[[session client] libraryURIForKey:@"/library/metadata/216993/children"] shuffle:NO startAt:nil];
+        [self toggleNowPlaying:nil];
+        at = t + 6;
+        break;
+    case 2:
+        [nowView setQueueShown:YES];
+        [nowView setQueueTab:1];
+        NSLog(@"TEST before: playing %@, Now Playing shows %@", [[player currentTrack] title],
+              [[nowView valueForKey:@"title"] valueForKey:@"string"]);
+        NSLog(@"TEST double-clicking %@ (item 3 of %d; current %d)", [[[player items] objectAtIndex:3] title],
+              (int)[[player items] count], [player currentItemIndex]);
+        [self queueTrackActivated:[[player items] objectAtIndex:3] tab:1];      /* a double-click in Up Next */
+        at = t + 4;
+        break;
+    case 3:
+        NSLog(@"TEST after the double-click: playing %@, Now Playing shows %@", [[player currentTrack] title],
+              [[nowView valueForKey:@"title"] valueForKey:@"string"]);
+        [self shot:@"j-1-after"];
+        [player playURI:[[session client] libraryURIForKey:@"/library/metadata/216980/children"] shuffle:NO startAt:nil];
+        at = t + 6;
+        break;
+    case 4:
+        NSLog(@"TEST another album from its start: playing %@, Now Playing shows %@", [[player currentTrack] title],
+              [[nowView valueForKey:@"title"] valueForKey:@"string"]);
+        [player stop];
+        [NSApp terminate:nil];
+        break;
+    }
+}
+
+/* the in-window menu opened and closed many times (one reused view, no context churn) */
+- (void)menusTick:(NSTimer *)timer
+{
+    double t = [NSDate timeIntervalSinceReferenceDate] - testStart;
+    static int step = 0, n = 0;
+    static double at = 0;
+    static SNSection *mixes;
+    if (t < at)
+        return;
+    switch (step) {
+    case 0: at = 8; step++; break;
+    case 1: {
+        NSEnumerator *e = [[browser page]->sections objectEnumerator];
+        SNSection *x;
+        BOOL next = NO;
+        while ((x = [e nextObject])) {
+            if (x->kind == SNSecHeader)
+                next = [[x->title lowercaseString] hasPrefix:@"mixes"];
+            else if (next && [x->items count]) {
+                mixes = x;
+                break;
+            }
+        }
+        step++;
+        break;
+    }
+    case 2:                                             /* open */
+        [self browserMenu:[mixes->items objectAtIndex:n % [mixes->items count]] section:mixes
+                    event:[NSEvent mouseEventWithType:NSLeftMouseDown location:NSMakePoint(400, 400) modifierFlags:0 timestamp:0
+                                         windowNumber:[window windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1]];
+        at = t + 0.4;
+        step = 3;
+        break;
+    case 3:                                             /* close */
+        if (n == 0 || n == 20)
+            [self shot:n ? @"u-1-menu-21st" : @"u-0-menu-1st"];
+        [[SNSheetView current] dismiss];
+        at = t + 0.4;
+        step = ++n < 40 ? 2 : 4;
+        break;
+    case 4:
+        NSLog(@"TEST menus: %d opened and closed; first responder now %@; subviews of the window's view %d", n,
+              [[[window firstResponder] class] description], (int)[[root subviews] count]);
+        [self shot:@"u-2-after"];
+        step++;
+        at = t + 1;
+        break;
+    case 5:
+        [NSApp terminate:nil];
+        break;
+    }
+}
+
+/* Quality (the server converting), Radio's degrees, Autoplay's album direction */
+- (void)qualityTick:(NSTimer *)timer
+{
+    double t = [NSDate timeIntervalSinceReferenceDate] - testStart;
+    static int step = 0;
+    static double at = 0;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (t < at)
+        return;
+    switch (step++) {
+    case 0: at = 6; break;
+    case 1:
+        [ud setObject:@"always" forKey:@"StreamConvert"];
+        [ud setObject:@"opus" forKey:@"ConvertCodec"];
+        [ud setObject:@"128" forKey:@"ConvertKbps"];
+        [self applyQuality];
+        [player playURI:[[session client] libraryURIForKey:@"/library/metadata/216993/children"] shuffle:NO startAt:nil];
+        at = t + 10;
+        break;
+    case 2:
+        [self testLog:@"converted to Opus 128"];
+        [player seekTo:60];
+        at = t + 4;
+        break;
+    case 3:
+        [self testLog:@"seeked to 60 s in the conversion"];
+        [ud setObject:@"never" forKey:@"StreamConvert"];
+        [self applyQuality];
+        [ud setObject:@"0" forKey:@"RadioDegrees"];
+        [NSThread detachNewThreadSelector:@selector(radioThread:) toTarget:self
+                               withObject:[PKItem itemWithDictionary:[NSDictionary dictionaryWithObjectsAndKeys:@"artist", @"type",
+                                           @"216979", @"ratingKey", nil]]];
+        at = t + 8;
+        break;
+    case 4:
+        NSLog(@"TEST radio, this artist only: %@", [[[[player items] valueForKey:@"grandparentTitle"]
+                                                   subarrayWithRange:NSMakeRange(0, MIN(8u, [[player items] count]))] componentsJoinedByString:@", "]);
+        [ud setObject:@"1" forKey:@"RadioDegrees"];
+        [NSThread detachNewThreadSelector:@selector(radioThread:) toTarget:self
+                               withObject:[PKItem itemWithDictionary:[NSDictionary dictionaryWithObjectsAndKeys:@"artist", @"type",
+                                           @"216979", @"ratingKey", nil]]];
+        at = t + 8;
+        break;
+    case 5:
+        NSLog(@"TEST radio, one step: %@", [[[NSSet setWithArray:[[player items] valueForKey:@"grandparentTitle"]] allObjects]
+                                            componentsJoinedByString:@", "]);
+        [ud removeObjectForKey:@"RadioDegrees"];
+        [ud setBool:YES forKey:@"Autoplay"];
+        [ud setObject:@"next" forKey:@"AutoplayAlbum"];
+        [player playURI:[[session client] libraryURIForKey:@"/library/metadata/216993/children"] shuffle:NO startAt:nil];
+        at = t + 6;
+        break;
+    case 6: {
+        int n = (int)[[player items] count];
+        [player playItemAtIndex:n - 1];                 /* the album's last song, near its end */
+        at = t + 4;
+        break;
+    }
+    case 7:
+        [player seekTo:[[player currentTrack] duration] - 4];
+        at = t + 14;
+        break;
+    case 8:
+        NSLog(@"TEST autoplay after the album: now %@ from %@ (%d in the queue)", [[player currentTrack] title],
+              [[player currentTrack] parentTitle], (int)[[player items] count]);
+        { NSString *k[] = { @"StreamConvert", @"ConvertCodec", @"ConvertKbps", @"Autoplay", @"AutoplayAlbum" };
+          int i; for (i = 0; i < 5; i++) [ud removeObjectForKey:k[i]]; }
+        [player stop];
+        [NSApp terminate:nil];
+        break;
+    }
+}
+
+/* Appearance, Font Size, the Home Screen editor, previews, Sync Recent Plays */
+- (void)lookTick:(NSTimer *)timer
+{
+    double t = [NSDate timeIntervalSinceReferenceDate] - testStart;
+    static int step = 0;
+    static double at = 0;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (t < at)
+        return;
+    switch (step++) {
+    case 0: at = 6; break;
+    case 1:
+        [player playURI:[[session client] libraryURIForKey:@"/library/metadata/216993/children"] shuffle:NO startAt:nil];
+        [ud setObject:@"black" forKey:@"Theme"];
+        [ud setObject:@"large" forKey:@"FontSize"];
+        [self settingsAction:@"set-pick:Theme=black" item:[NSDictionary dictionaryWithObject:@"Black" forKey:@"title"]];
+        [self browserTab:SNTabHome];
+        at = t + 8;
+        break;
+    case 2: {
+        NSEnumerator *e = [[browser page]->sections objectEnumerator];
+        SNSection *x;
+        NSMutableArray *titles = [NSMutableArray array];
+        while ((x = [e nextObject]))
+            if (x->kind == SNSecHeader && x->title)
+                [titles addObject:x->title];
+        NSLog(@"TEST home before: %@", [titles componentsJoinedByString:@" | "]);
+        [self shot:@"l-1-black-large"];
+        {   /* the editor: hide the 2nd shelf, move the 4th up */
+            NSMenuItem *mi = [[[NSMenuItem alloc] initWithTitle:@"" action:NULL keyEquivalent:@""] autorelease];
+            [mi setTag:1 * 10];
+            [self performSelector:@selector(shelfAction:) withObject:mi];
+            [mi setTag:3 * 10 + 1];
+            [self performSelector:@selector(shelfAction:) withObject:mi];
+        }
+        [self browserTab:SNTabSettings];
+        [self settingsAction:@"set:experience" item:[NSDictionary dictionaryWithObject:@"Experience" forKey:@"title"]];
+        [self settingsAction:@"set:home" item:[NSDictionary dictionaryWithObject:@"Home Screen" forKey:@"title"]];
+        at = t + 2;
+        break;
+    }
+    case 3:
+        [self shot:@"l-2-home-editor"];
+        [ud setObject:@"dark" forKey:@"Theme"];
+        [ud setObject:@"plain" forKey:@"BackgroundStyle"];
+        [ud setObject:@"normal" forKey:@"FontSize"];
+        [self settingsAction:@"set-pick:FontSize=normal" item:[NSDictionary dictionaryWithObject:@"Normal" forKey:@"title"]];
+        [self browserTab:SNTabHome];
+        at = t + 8;
+        break;
+    case 4: {
+        NSEnumerator *e = [[browser page]->sections objectEnumerator];
+        SNSection *x;
+        NSMutableArray *titles = [NSMutableArray array];
+        while ((x = [e nextObject]))
+            if (x->kind == SNSecHeader && x->title)
+                [titles addObject:x->title];
+        NSLog(@"TEST home after: %@", [titles componentsJoinedByString:@" | "]);
+        NSLog(@"TEST recently played: %@", [[[self recentlyPlayedWith:[NSArray array] section:[[self section] key]]
+                                              valueForKey:@"title"] componentsJoinedByString:@"; "]);
+        [self shot:@"l-3-plain"];
+        [ud setBool:YES forKey:@"PreviewButtons"];
+        [self settingsAction:@"set-toggle:PreviewButtons" item:[NSDictionary dictionaryWithObjectsAndKeys:@"x", @"title",
+                                                                 [NSNumber numberWithBool:NO], @"toggle", nil]];
+        [self push:[self pageFor:[PKItem itemWithDictionary:[NSDictionary dictionaryWithObjectsAndKeys:@"album", @"type",
+                     @"216993", @"ratingKey", @"/library/metadata/216993/children", @"key", nil]]]];
+        at = t + 6;
+        break;
+    }
+    case 5: {
+        SNSection *tr = [self testSection:SNSecTracks after:0];
+        [self testLog:@"before the preview"];
+        if ([tr->items count] > 3)
+            [self browserPreview:[tr->items objectAtIndex:3]];
+        at = t + 4;
+        break;
+    }
+    case 6:
+        [self shot:@"l-4-preview"];
+        NSLog(@"TEST previewing %@, main state %d", [[player previewing] title], [player status]->state);
+        [self browserPreview:[player previewing]];
+        at = t + 2;
+        break;
+    case 7:
+        [self testLog:@"after the preview"];
+        { NSString *k[] = { @"Theme", @"BackgroundStyle", @"FontSize", @"PreviewButtons", @"HomeLayout" };
+          int i; for (i = 0; i < 5; i++) [ud removeObjectForKey:k[i]]; }
+        [player stop];
+        [NSApp terminate:nil];
+        break;
+    }
+}
+
+/* Settings > Player: the options, skipping, speed, the limiter, Side by Side */
+- (void)playerTick:(NSTimer *)timer
+{
+    double t = [NSDate timeIntervalSinceReferenceDate] - testStart;
+    static int step = 0;
+    static double at = 0, pos0, t0;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (t < at)
+        return;
+    switch (step++) {
+    case 0: at = 6; break;
+    case 1:
+        [player playURI:[[session client] libraryURIForKey:@"/library/metadata/216993/children"] shuffle:NO startAt:nil];
+        [self toggleNowPlaying:nil];
+        at = t + 6;
+        break;
+    case 2:
+        [self testLog:@"limiter on (the default)"];
+        [self shot:@"p-1-default"];
+        [ud setBool:YES forKey:@"QuickSkip"];
+        [ud setBool:NO forKey:@"NPVolume"];
+        [ud setBool:NO forKey:@"NPCodecRating"];
+        [ud setObject:@"plain" forKey:@"SeekbarStyle"];
+        [self applyNowPlayingOptions];
+        at = t + 2;
+        break;
+    case 3:
+        [self shot:@"p-2-options"];
+        [self testLog:@"before +30"];
+        [player skipBy:30];
+        at = t + 2;
+        break;
+    case 4:
+        [self testLog:@"after +30"];
+        [ud setBool:YES forKey:@"SpeedOn"];
+        [ud setObject:@"1.25" forKey:@"PlaybackSpeed"];
+        [player setSpeed:1.25];
+        at = t + 2;
+        break;
+    case 5:
+        pos0 = [player status]->position;
+        t0 = t;
+        at = t + 6;
+        break;
+    case 6:
+        NSLog(@"TEST speed 1.25: %.2f s of song in %.2f s", [player status]->position - pos0, t - t0);
+        [player setSpeed:1];
+        [player setLimiter:NO];
+        at = t + 2;
+        break;
+    case 7:
+        [self testLog:@"limiter off"];
+        [player setLimiter:YES];
+        [ud setBool:NO forKey:@"SideBySide"];
+        [self applyNowPlayingOptions];
+        [nowView setQueueShown:YES];
+        at = t + 3;
+        break;
+    case 8:
+        [self shot:@"p-3-queue-alone"];
+        [nowView setQueueShown:NO];
+        { NSString *k[] = { @"QuickSkip", @"NPVolume", @"NPCodecRating", @"SeekbarStyle", @"SpeedOn", @"PlaybackSpeed", @"SideBySide" };
+          int i; for (i = 0; i < 7; i++) [ud removeObjectForKey:k[i]]; }
+        [player stop];
+        [NSApp terminate:nil];
+        break;
+    }
 }
 
 /* the Leveling Preamp heard at once, mid-song */
@@ -4648,6 +5242,7 @@ static NSString *jsString(NSString *s)
     }
     case 2:
         [self testLog:@"mix playing"];
+        NSLog(@"TEST mix shuffled: %d", [player shuffled]);
         [self shot:@"m-1-after-click"];
         [self browserTab:SNTabLibrary];
         at = t + 3;
@@ -4767,7 +5362,12 @@ static NSString *jsString(NSString *s)
 - (void)startTestIfAsked
 {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    SEL tick = [ud stringForKey:@"SonoraTestLevel"] ? @selector(levelTick:) :
+    SEL tick = [ud stringForKey:@"SonoraTestJump"] ? @selector(jumpTick:) :
+               [ud stringForKey:@"SonoraTestMenus"] ? @selector(menusTick:) :
+               [ud stringForKey:@"SonoraTestQuality"] ? @selector(qualityTick:) :
+               [ud stringForKey:@"SonoraTestLook"] ? @selector(lookTick:) :
+               [ud stringForKey:@"SonoraTestPlayer"] ? @selector(playerTick:) :
+               [ud stringForKey:@"SonoraTestLevel"] ? @selector(levelTick:) :
                [ud stringForKey:@"SonoraTestNP"] ? @selector(npTick:) :
                [ud stringForKey:@"SonoraTestMix"] ? @selector(mixTick:) :
                [ud stringForKey:@"SonoraTestGallery"] ? @selector(galleryTick:) :
@@ -4791,6 +5391,7 @@ static NSString *jsString(NSString *s)
     [self endPinSheet];
     [self hideSplash];
     [cache setClient:[s client]];
+    [self applyQuality];                                /* home or away may have changed */
     [player setClient:[s client]];
     [[SNArt shared] setClient:[s client]];
     [window makeKeyAndOrderFront:nil];
@@ -4810,6 +5411,9 @@ static NSString *jsString(NSString *s)
                           [NSNumber numberWithBool:YES], @"LoudnessLeveling",
                           [NSNumber numberWithInt:5], @"Crossfade",
                           [NSNumber numberWithBool:YES], @"SweetFades",
+                          [NSNumber numberWithBool:YES], @"SyncRecentPlays",
+                          [NSNumber numberWithBool:YES], @"CodecBadges",
+                          [NSNumber numberWithBool:YES], @"Limiter",
                           [NSNumber numberWithBool:YES], @"AllPlaylists",
                           [NSNumber numberWithBool:YES], @"ShowPopularTracks",
                           [NSNumber numberWithBool:YES], @"RefreshDownloads",

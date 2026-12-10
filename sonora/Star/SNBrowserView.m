@@ -7,8 +7,11 @@
 #define SIDEBAR_W   160.0f
 #define HEADER_H     58.0f
 #define PAD          26.0f
-#define ROW_H        62.0f
-#define TRACK_H      52.0f
+/* Settings > Experience > Font Size: the page's words (and the rows holding them) scale */
+static float fs = 1;
+#define F(x)         ((float)(x) * fs)
+#define ROW_H        (62.0f * (fs > 1 ? fs : 1))
+#define TRACK_H      (52.0f * (fs > 1 ? fs : 1))
 
 /* ---- model ---- */
 
@@ -116,6 +119,20 @@ static CATextLayer *text(float size, BOOL bold, float alpha)
     return t;
 }
 
+static void safeArt(CALayer *a)
+{
+    id contents = [a contents];
+    NSString *g = [a contentsGravity];
+    BOOL fills = contents && ([g isEqual:kCAGravityResizeAspectFill] || [g isEqual:kCAGravityResize] ||
+                              [g isEqual:kCAGravityResizeAspect]);
+    if (fills) {
+        if ([a cornerRadius] > 0)
+            [a setCornerRadius:0];
+        [a setMasksToBounds:YES];                   /* a plain rectangle: a scissor, no buffer */
+    } else
+        [a setMasksToBounds:NO];
+}
+
 static CALayer *plain(void)
 {
     CALayer *l = [CALayer layer];
@@ -131,7 +148,23 @@ static CGImageRef glyphImage(NSString *name, float size)
     id img;
     if (!cache)
         cache = [[NSMutableDictionary alloc] init];
-    if (!(img = [cache objectForKey:k])) {
+    if (!(img = [cache objectForKey:k]) && [name hasSuffix:@"+shadow"]) {   /* a dark halo drawn into the picture */
+        NSImage *g = SNGlyph([name substringToIndex:[name length] - 7], size);
+        NSImage *out = [[[NSImage alloc] initWithSize:[g size]] autorelease];
+        NSShadow *sh = [[[NSShadow alloc] init] autorelease];
+        [sh setShadowColor:[NSColor colorWithDeviceWhite:0 alpha:0.9f]];
+        [sh setShadowBlurRadius:3];
+        [sh setShadowOffset:NSZeroSize];
+        [out lockFocus];
+        [sh set];
+        [g drawAtPoint:NSZeroPoint fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
+        [g drawAtPoint:NSZeroPoint fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
+        [out unlockFocus];
+        img = (id)SNCGImage(out);
+        if (img)
+            [cache setObject:img forKey:k];
+    }
+    if (!img) {
         img = (id)SNCGImage(SNGlyph(name, size));
         if (img)
             [cache setObject:img forKey:k];
@@ -304,6 +337,7 @@ static NSString *itemSub(id it, SNSection *s)
 - (void)placeContent;
 - (float)pageScroll;
 - (void)configure:(SNCellLayer *)l cell:(SNCell *)c;
+- (void)fillCell:(SNCellLayer *)l cell:(SNCell *)c;
 - (CGColorRef)accentCG:(float)alpha;
 - (CGImageRef)eqImage:(NSArray *)gains size:(CGSize)sz;
 - (CGPoint)localPoint:(NSPoint)p cell:(int)i;
@@ -357,11 +391,11 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
         [root addSublayer:headerBg];
         backBtn = glyph(@"back", 26);
         [root addSublayer:backBtn];
-        headerTitle = text(21, YES, 1);
+        headerTitle = text(F(21), YES, 1);
         [root addSublayer:headerTitle];
         vbar = [[SNScroller alloc] initVertical:YES in:root];
         for (i = 0; i < 40; i++) {                  /* the A-Z rail */
-            rail[i] = text(10, YES, 0.75f);
+            rail[i] = text(F(10), YES, 0.75f);
             [rail[i] setAlignmentMode:kCAAlignmentCenter];
             [rail[i] setHidden:YES];
             [root addSublayer:rail[i]];
@@ -374,9 +408,9 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
         [sideHilite setBackgroundColor:hl];
         [sideHilite setCornerRadius:7];
         [sidebar addSublayer:sideHilite];
-        libTitle = text(20, YES, 1);
-        libSub = text(12, NO, 0.65f);
-        status = text(11, NO, 0.5f);
+        libTitle = text(F(20), YES, 1);
+        libSub = text(F(12), NO, 0.65f);
+        status = text(F(11), NO, 0.5f);
         [status setWrapped:YES];
         [sidebar addSublayer:libTitle];
         [sidebar addSublayer:libSub];
@@ -389,7 +423,7 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
         }
         for (i = 0; i < SNTabCount; i++) {
             sideIcons[i] = glyph(tabGlyphs[i], 22);
-            sideLabels[i] = text(15, NO, 1);
+            sideLabels[i] = text(F(15), NO, 1);
             [sideLabels[i] setString:tabNames[i]];
             [sidebar addSublayer:sideIcons[i]];
             [sidebar addSublayer:sideLabels[i]];
@@ -559,7 +593,7 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
 {
     [CATransaction begin];
     [CATransaction setValue:[NSNumber numberWithFloat:0.6f] forKey:kCATransactionAnimationDuration];
-    [backdrop setContents:(id)SNCGImage(img)];
+    SNApplyBackdrop(backdrop, img);
     [CATransaction commit];
     [accent release];
     accent = [[SNArt accentColorOf:img] retain];
@@ -571,7 +605,11 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
 {
     NSString *want = page && page->backdrop ? page->backdrop : defaultBackdrop;
     NSImage *img;
-    if (!want || [want isEqual:shownBackdrop])
+    if (!want) {                                        /* nothing playing: the Background Color, if any */
+        SNApplyBackdrop(backdrop, nil);
+        return;
+    }
+    if ([want isEqual:shownBackdrop])
         return;
     [shownBackdrop release];
     shownBackdrop = [want copy];
@@ -655,13 +693,13 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
 
 - (float)textHeight:(NSString *)s width:(float)w expanded:(BOOL)all
 {
-    NSDictionary *a = [NSDictionary dictionaryWithObject:[NSFont systemFontOfSize:14] forKey:NSFontAttributeName];
+    NSDictionary *a = [NSDictionary dictionaryWithObject:[NSFont systemFontOfSize:F(14)] forKey:NSFontAttributeName];
     float h = [s boundingRectWithSize:NSMakeSize(w, 100000) options:NSStringDrawingUsesLineFragmentOrigin
                            attributes:a].size.height + 4;
     static float line;
     if (!line) {
         NSLayoutManager *lm = [[[NSLayoutManager alloc] init] autorelease];
-        line = ceilf([lm defaultLineHeightForFont:[NSFont systemFontOfSize:14]]);
+        line = ceilf([lm defaultLineHeightForFont:[NSFont systemFontOfSize:F(14)]]);
     }
     return all || h < 5 * line ? h : 5 * line;      /* whole lines when it's cut short */
 }
@@ -865,20 +903,45 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
 
 /* Art as CGImages, converted once (NSImage -> CGImage costs a TIFF round trip) and
  * cut round once for artists. Keyed by thumb, size asked of the server, and shape. */
+/* A picture ready for a layer, its corners (or circle) cut here on the CPU, once: a layer
+ * clipping its picture to rounded corners makes Core Animation draw through an offscreen
+ * buffer every frame, and the Cube's GeForce driver wedges on that (gldDestroyFramebuffer). */
 - (CGImageRef)cgFor:(NSImage *)img key:(NSString *)key round:(BOOL)round
 {
     id cached = [roundCache objectForKey:key];
+    NSEnumerator *e;
+    NSImageRep *r;
+    int w = 0, h = 0;
     if (cached)
         return (CGImageRef)cached;
-    if (round) {
-        NSSize sz = [img size];
-        NSImage *r = [[[NSImage alloc] initWithSize:sz] autorelease];
-        [r lockFocus];
+    e = [[img representations] objectEnumerator];          /* its pixels, not its points */
+    while ((r = [e nextObject]))
+        if ([r pixelsWide] > w) {
+            w = (int)[r pixelsWide];
+            h = (int)[r pixelsHigh];
+        }
+    if (w <= 0 || h <= 0) {
+        w = (int)[img size].width;
+        h = (int)[img size].height;
+    }
+    if (w > 0 && h > 0) {
+        NSBitmapImageRep *bm = [[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h
+            bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
+            bytesPerRow:w * 4 bitsPerPixel:32] autorelease];
+        NSImage *out = [[[NSImage alloc] initWithSize:NSMakeSize(w, h)] autorelease];
+        NSRect all = NSMakeRect(0, 0, w, h);
+        float rad = w / 40.0f;
+        [NSGraphicsContext saveGraphicsState];
+        [NSGraphicsContext setCurrentContext:[NSGraphicsContext graphicsContextWithBitmapImageRep:bm]];
         [[NSGraphicsContext currentContext] setImageInterpolation:NSImageInterpolationHigh];
-        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(0, 0, sz.width, sz.height)] addClip];
-        [img drawInRect:NSMakeRect(0, 0, sz.width, sz.height) fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
-        [r unlockFocus];
-        img = r;
+        if (round)
+            [[NSBezierPath bezierPathWithOvalInRect:all] addClip];
+        else
+            [[NSBezierPath bezierPathWithRoundedRect:all xRadius:rad yRadius:rad] addClip];
+        [img drawInRect:all fromRect:NSZeroRect operation:NSCompositeSourceOver fraction:1];
+        [NSGraphicsContext restoreGraphicsState];
+        [out addRepresentation:bm];
+        img = out;
     }
     if ([roundCache count] > 500)
         [roundCache removeAllObjects];
@@ -924,8 +987,11 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
     [CATransaction begin];
     noAnimations();
     while ((l = [e nextObject]))
-        if (l->waiting)
-            [self art:l->waitLayer cell:l thumb:[[l->waitThumb retain] autorelease] size:l->waitPx round:l->waitRound];
+        if (l->waiting) {
+            CALayer *a = l->waitLayer;
+            [self art:a cell:l thumb:[[l->waitThumb retain] autorelease] size:l->waitPx round:l->waitRound];
+            safeArt(a);
+        }
     [CATransaction commit];
     SNKick(self);
 }
@@ -954,12 +1020,12 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
     l->art = plain();
     [l->art setContentsGravity:kCAGravityResizeAspectFill];
     [l->art setMasksToBounds:YES];
-    l->title = text(k == SNSecHero ? 30 : (k == SNSecHeader ? 15 : (k == SNSecGrid ? 14 : 16)),
+    l->title = text(F(k == SNSecHero ? 30 : (k == SNSecHeader ? 15 : (k == SNSecGrid ? 14 : 16))),
                     k == SNSecHero || k == SNSecHeader, 1);
-    l->sub = text(k == SNSecHero ? 17 : (k == SNSecGrid ? 12 : 13), NO, k == SNSecHero ? 0.85f : 0.6f);
-    l->sub2 = text(13, NO, 0.6f);
-    l->right = text(13, NO, 0.6f);
-    l->num = text(15, NO, 0.6f);
+    l->sub = text(F(k == SNSecHero ? 17 : (k == SNSecGrid ? 12 : 13)), NO, k == SNSecHero ? 0.85f : 0.6f);
+    l->sub2 = text(F(13), NO, 0.6f);
+    l->right = text(F(13), NO, 0.6f);
+    l->num = text(F(15), NO, 0.6f);
     [l->num setAlignmentMode:kCAAlignmentRight];
     [l->right setAlignmentMode:kCAAlignmentRight];
     l->dots = glyph(@"vmore", 24);
@@ -1003,8 +1069,8 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
     }
     if (k == SNSecTags) {
         [l->title setWrapped:YES];
-        [l->title setFont:(CFTypeRef)[[NSFont boldSystemFontOfSize:14] fontName]];
-        [l->title setFontSize:14];
+        [l->title setFont:(CFTypeRef)[[NSFont boldSystemFontOfSize:F(14)] fontName]];
+        [l->title setFontSize:F(14)];
     }
     if (k == SNSecHBar) {                           /* rule: the track, mark: the knob */
         CGColorRef tc = CGColorCreateGenericGray(1, 0.08f), kc = CGColorCreateGenericGray(1, 0.45f);
@@ -1017,8 +1083,8 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
     }
     if (k == SNSecText) {
         [l->title setWrapped:YES];
-        [l->title setFontSize:14];
-        [l->title setFont:(CFTypeRef)[[NSFont systemFontOfSize:14] fontName]];
+        [l->title setFontSize:F(14)];
+        [l->title setFont:(CFTypeRef)[[NSFont systemFontOfSize:F(14)] fontName]];
         {
             CGColorRef tc = CGColorCreateGenericRGB(1, 1, 1, 0.78f);
             [l->title setForegroundColor:tc];
@@ -1032,7 +1098,7 @@ static NSString *tabGlyphs[SNTabCount] = { @"home", @"library", @"search", @"dow
         [l->right setBorderColor:bc];
         [l->right setBorderWidth:1];
         [l->right setCornerRadius:3];
-        [l->right setFontSize:11];
+        [l->right setFontSize:F(11)];
         [l->right setAlignmentMode:kCAAlignmentCenter];
         CGColorRelease(bc);
     }
@@ -1108,7 +1174,7 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
     static NSString *names[10] = { @"31", @"62", @"125", @"250", @"500", @"1k", @"2k", @"4k", @"8k", @"16k" };
     NSImage *img = [[[NSImage alloc] initWithSize:NSMakeSize(sz.width, sz.height)] autorelease];
     float colW = (sz.width - EQ_LEFT) / 10, h = sz.height;
-    NSDictionary *small = [NSDictionary dictionaryWithObjectsAndKeys:[NSFont systemFontOfSize:11], NSFontAttributeName,
+    NSDictionary *small = [NSDictionary dictionaryWithObjectsAndKeys:[NSFont systemFontOfSize:F(11)], NSFontAttributeName,
                            [NSColor colorWithDeviceWhite:1 alpha:0.6f], NSForegroundColorAttributeName, nil];
     NSColor *ac = [(accent ? accent : [NSColor orangeColor]) colorUsingColorSpaceName:NSDeviceRGBColorSpace];
     int i;
@@ -1169,8 +1235,19 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
     [target browserEQ:c->sec done:done];
 }
 
-/* Fills a layer for its cell. Coordinates inside: y up, from the cell's bottom. */
+/* Nothing in a cell may make Core Animation draw through an offscreen buffer (the Cube's
+ * GeForce driver wedges on making and freeing them): a picture filling its layer is never
+ * clipped to rounded corners (they're cut into the picture), and a layer with a rounded
+ * colour and no picture, or a small centred glyph, doesn't clip at all. */
 - (void)configure:(SNCellLayer *)l cell:(SNCell *)c
+{
+    [self fillCell:l cell:c];
+    safeArt(l->art);
+    safeArt(l->stars);                                 /* (the avatar) */
+}
+
+/* Fills a layer for its cell. Coordinates inside: y up, from the cell's bottom. */
+- (void)fillCell:(SNCellLayer *)l cell:(SNCell *)c
 {
     float w = c->frame.size.width, h = c->frame.size.height;
     SNSection *s = c->sec;
@@ -1250,9 +1327,7 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
         NSMutableArray *bits = [NSMutableArray array];
         show(l->art, CGRectMake(0, 4, art, art));
         [self art:l->art cell:l thumb:SNItemThumb(p) size:art round:s->round];
-        [l->art setShadowOpacity:0.5f];
-        [l->art setShadowRadius:10];
-        [l->art setShadowOffset:CGSizeMake(0, -4)];
+        [l->art setShadowOpacity:0];                      /* (no shadows: offscreen drawing wedges the Cube's driver) */
         show(l->sub2, CGRectMake(tx, h - 30, w - tx, 18));
         [l->sub2 setString:artist ? @"ARTIST" : ([[p typeName] isEqual:@"playlist"] ? @"PLAYLIST" : @"ALBUM")];
         show(l->title, CGRectMake(tx, h - 72, w - tx, 40));
@@ -1321,8 +1396,8 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
             [l->art setCornerRadius:28];
             CGColorRelease(ac);
             show(l->title, CGRectMake(72, 30, w - 122, 24));
-            [l->title setFont:(CFTypeRef)[[NSFont boldSystemFontOfSize:19] fontName]];
-            [l->title setFontSize:19];
+            [l->title setFont:(CFTypeRef)[[NSFont boldSystemFontOfSize:F(19)] fontName]];
+            [l->title setFontSize:F(19)];
             [l->title setString:itemTitle(it)];
             show(l->sub, CGRectMake(72, 9, w - 122, 18));
             [l->sub setString:itemSub(it, s)];
@@ -1343,13 +1418,13 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
             CGColorRelease(ac);
             show(l->title, CGRectMake(w / 2 - 130, 20, 260, 22));
             [l->title setAlignmentMode:kCAAlignmentCenter];
-            [l->title setFont:(CFTypeRef)[[NSFont boldSystemFontOfSize:16] fontName]];
-            [l->title setFontSize:16];
+            [l->title setFont:(CFTypeRef)[[NSFont boldSystemFontOfSize:F(16)] fontName]];
+            [l->title setFontSize:F(16)];
             [l->title setString:itemTitle(it)];
             break;
         }
-        [l->title setFont:(CFTypeRef)[[NSFont systemFontOfSize:16] fontName]];
-        [l->title setFontSize:16];
+        [l->title setFont:(CFTypeRef)[[NSFont systemFontOfSize:F(16)] fontName]];
+        [l->title setFontSize:F(16)];
         float tx = (thumb || g || !s->chevron) ? 64 : 0;
         if (thumb || !s->chevron) {
             show(l->art, CGRectMake(0, 7, 48, 48));
@@ -1374,9 +1449,9 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
             }
             if ([value length]) {
                 float vw = MIN(w * 0.4f, [value sizeWithAttributes:[NSDictionary dictionaryWithObject:
-                                                                    [NSFont systemFontOfSize:14] forKey:NSFontAttributeName]].width + 8);
+                                                                    [NSFont systemFontOfSize:F(14)] forKey:NSFontAttributeName]].width + 8);
                 show(l->right, CGRectMake(rx - vw, 21, vw, 19));
-                [l->right setFontSize:14];
+                [l->right setFontSize:F(14)];
                 [l->right setAlignmentMode:kCAAlignmentRight];
                 [l->right setString:value];
                 rx -= vw + 12;
@@ -1429,13 +1504,13 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
         }
         show(l->title, CGRectMake(0, h - 172, w, 30));
         [l->title setAlignmentMode:kCAAlignmentCenter];
-        [l->title setFont:(CFTypeRef)[[NSFont boldSystemFontOfSize:24] fontName]];
-        [l->title setFontSize:24];
+        [l->title setFont:(CFTypeRef)[[NSFont boldSystemFontOfSize:F(24)] fontName]];
+        [l->title setFontSize:F(24)];
         [l->title setString:s->title ? s->title : @""];
         show(l->sub, CGRectMake(0, 0, w, h - 180));
         [l->sub setWrapped:YES];
         [l->sub setAlignmentMode:kCAAlignmentCenter];
-        [l->sub setFontSize:14];
+        [l->sub setFontSize:F(14)];
         [l->sub setString:s->detail ? s->detail : @""];
         break;
     }
@@ -1476,8 +1551,8 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
             by = nil;
         show(l->title, CGRectMake(tx, by ? 26 : 16, w - tx - 190, 21));
         [l->title setString:itemTitle(t)];
-        [l->title setFont:(CFTypeRef)[(now ? [NSFont boldSystemFontOfSize:15] : [NSFont systemFontOfSize:15]) fontName]];
-        [l->title setFontSize:15];
+        [l->title setFont:(CFTypeRef)[(now ? [NSFont boldSystemFontOfSize:F(15)] : [NSFont systemFontOfSize:F(15)]) fontName]];
+        [l->title setFontSize:F(15)];
         if (by) {
             show(l->sub, CGRectMake(tx, 8, w - tx - 190, 18));
             [l->sub setString:by];
@@ -1485,6 +1560,11 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
         if ([t userRating] > 0 && !noRatings) {
             show(l->stars, CGRectMake(w - 170, 20, 64, 12));
             [l->stars setContents:(id)[self starsFor:[t userRating]]];
+        }
+        if (previewButtons && [t isKindOfClass:[PKTrack class]]) {   /* Preview Buttons: 30 s of it */
+            show(l->chev, CGRectMake(w - 204, 14, 24, 24));
+            [l->chev setContents:(id)glyphImage(@"play", 18)];
+            [l->chev setContentsGravity:kCAGravityCenter];
         }
         show(l->right, CGRectMake(w - 96, 17, 56, 18));
         [l->right setAlignmentMode:kCAAlignmentRight];
@@ -1552,9 +1632,7 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
             [l->mark setBackgroundColor:NULL];
             [l->art setOpacity:1];
         }
-        [l->dots setShadowOpacity:tile < 130 ? 0.9f : 0];
-        [l->dots setShadowRadius:3];
-        [l->dots setShadowOffset:CGSizeMake(0, 0)];
+        [l->dots setContents:(id)glyphImage(tile < 130 ? @"vmore+shadow" : @"vmore", 24)];   /* on a picture: its shadow drawn in */
         [l->dots setOpacity:tile < 130 ? 0.95f : 0.6f];
         break;
     }
@@ -1570,10 +1648,10 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
         break;
     case SNSecFooter:
         show(l->title, CGRectMake(0, 4, w - 140, 18));
-        [l->title setFontSize:13];
+        [l->title setFontSize:F(13)];
         [l->title setString:s->title ? s->title : @""];
         if (s->detail) {
-            NSDictionary *a = [NSDictionary dictionaryWithObject:[NSFont systemFontOfSize:11] forKey:NSFontAttributeName];
+            NSDictionary *a = [NSDictionary dictionaryWithObject:[NSFont systemFontOfSize:F(11)] forKey:NSFontAttributeName];
             float bw = [s->detail sizeWithAttributes:a].width + 14;
             show(l->right, CGRectMake(w - bw, 4, bw, 17));
             [l->right setString:s->detail];
@@ -1581,7 +1659,7 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
         break;
     case SNSecNote:
         show(l->title, CGRectMake(0, 0, w, 24));
-        [l->title setFontSize:15];
+        [l->title setFontSize:F(15)];
         [l->title setString:s->title ? s->title : @""];
         break;
     default:
@@ -1663,7 +1741,31 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
     return -1;
 }
 
+- (void)setFontScale:(float)f
+{
+    NSEnumerator *e;
+    CALayer *l;
+    int k;
+    if (f == fs)
+        return;
+    fs = f;
+    /* the pooled rows were made at the old sizes: make them again */
+    e = [live objectEnumerator];
+    while ((l = [e nextObject]))
+        [l removeFromSuperlayer];
+    [live removeAllObjects];
+    for (k = 0; k < SNSecKinds; k++) {
+        e = [pools[k] objectEnumerator];
+        while ((l = [e nextObject]))
+            [l removeFromSuperlayer];
+        [pools[k] removeAllObjects];
+    }
+    if (page)
+        [self rebuild];
+}
+
 - (void)setOneClickPlay:(BOOL)yn { oneClick = yn; }
+- (void)setPreviewButtons:(BOOL)yn { previewButtons = yn; [self updateVisible:YES]; }
 - (void)setShowRatings:(BOOL)yn { noRatings = !yn; [self updateVisible:YES]; }
 - (void)setGridScale:(float)f { gridScale = f > 0.5f ? f : 1; if (page) [self rebuild]; }
 - (float)gridScale { return gridScale; }
@@ -1899,7 +2001,9 @@ static float eqY(float db, float h) { return EQ_BOTTOM + (db + 12) / 24 * (h - E
             break;
         }
         case SNSecTracks:
-            if (lp.x > w - 34 || ([e modifierFlags] & NSControlKeyMask))
+            if (previewButtons && lp.x > w - 208 && lp.x < w - 176 && [it isKindOfClass:[PKTrack class]])
+                [target browserPreview:it];
+            else if (lp.x > w - 34 || ([e modifierFlags] & NSControlKeyMask))
                 [target browserMenu:it section:c->sec event:e];
             else if ([e clickCount] >= 2 || oneClick)
                 [target browserPlayTrack:it section:c->sec];

@@ -32,10 +32,15 @@
 - (NSString *)apiKey:(NSString *)account source:(NSString **)src;
 - (NSString *)sageKeyAccount;
 - (void)resetPlaylists;
+- (void)popMenu:(NSMenu *)m;
+- (void)rememberPlayed:(id)item;
 @end
 
 @interface SNAppController (SettingsPrivate)
 - (void)levelingReadout:(SNPage *)p;
+- (void)applyAppearance;
+- (BOOL)converting;
+- (void)applyQuality;
 @end
 
 /* ---- rows ---- */
@@ -130,6 +135,38 @@ static const SNChoice *choiceFor(NSString *key)
            "only songs whose peaks are already near the top stay where they are.",
           @"6", { { @"0 dB (the reference level, quiet)", @"0" }, { @"+3 dB", @"3" }, { @"+6 dB (Sonora's)", @"6" },
                   { @"+9 dB", @"9" }, { @"+12 dB (as loud as it gets)", @"12" } } },
+        { @"SeekbarStyle", @"Seekbar Style", @"The song's waveform, or a plain bar",
+          @"wave", { { @"Waveform", @"wave" }, { @"Plain", @"plain" } } },
+        { @"PlaybackSpeed", @"Speed", @"Faster or slower, at the same pitch",
+          @"1", { { @"0.75\u00D7", @"0.75" }, { @"0.9\u00D7", @"0.9" }, { @"1\u00D7 (as recorded)", @"1" },
+                  { @"1.1\u00D7", @"1.1" }, { @"1.25\u00D7", @"1.25" }, { @"1.5\u00D7", @"1.5" }, { @"2\u00D7", @"2" } } },
+        { @"QuickSkipTimes", @"Quick Skip Times", @"Back and forward, in seconds",
+          @"10/30", { { @"Back 10, forward 30", @"10/30" }, { @"Back 15, forward 30", @"15/30" },
+                      { @"Back 30, forward 30", @"30/30" }, { @"Back 15, forward 60", @"15/60" } } },
+        { @"Theme", @"Theme", @"Dark: the cover's colours behind everything. Black: true black, the colours only in the accents",
+          @"dark", { { @"Dark", @"dark" }, { @"Black", @"black" } } },
+        { @"BackgroundStyle", @"Background Style", @"A blur of the cover, or a plain colour taken from it (lighter on a G4)",
+          @"blur", { { @"Blurred Cover", @"blur" }, { @"Plain Colour", @"plain" } } },
+        { @"BackgroundColor", @"Background Colors", @"The colour behind everything when nothing's playing",
+          @"none", { { @"None (dark grey)", @"none" }, { @"Charcoal", @"charcoal" }, { @"Midnight Blue", @"midnight" },
+                     { @"Deep Red", @"red" }, { @"Forest Green", @"forest" }, { @"Aubergine", @"aubergine" } } },
+        { @"FontSize", @"Font Size", @"The words on the pages, and the rows that hold them",
+          @"normal", { { @"Small", @"small" }, { @"Normal", @"normal" }, { @"Large", @"large" } } },
+        { @"TopPlaysSize", @"Top Plays List Size", @"How many the Top Artists, Albums and Tracks lists show",
+          @"25", { { @"10", @"10" }, { @"25", @"25" }, { @"50", @"50" }, { @"100", @"100" } } },
+        { @"StreamConvert", @"Convert Music", @"Have the server convert songs to a smaller format as they play",
+          @"never", { { @"Never (the original files)", @"never" }, { @"Away From Home", @"away" }, { @"Always", @"always" } } },
+        { @"ConvertCodec", @"Conversion Format", @"Opus sounds best for its size; MP3 is lightest on the Mac",
+          @"opus", { { @"Opus", @"opus" }, { @"AAC", @"aac" }, { @"MP3", @"mp3" } } },
+        { @"ConvertKbps", @"Conversion Bitrate", @"Higher sounds better and takes more data",
+          @"256", { { @"96 kbps", @"96" }, { @"128 kbps", @"128" }, { @"160 kbps", @"160" }, { @"192 kbps", @"192" },
+                    { @"256 kbps", @"256" }, { @"320 kbps", @"320" } } },
+        { @"DownloadConvert", @"Download Quality", @"Downloads as the original files, or converted (the format and bitrate set in Playback > Quality)",
+          @"original", { { @"Original Files", @"original" }, { @"Converted", @"convert" } } },
+        { @"RadioDegrees", @"Degrees of Separation", @"How far an artist's (or a song's) radio wanders from that artist",
+          @"any", { { @"This Artist Only", @"0" }, { @"One Step (artists like it)", @"1" }, { @"Unlimited (the server's radio)", @"any" } } },
+        { @"AutoplayAlbum", @"Album Direction", @"What plays after an album ends",
+          @"radio", { { @"A Radio of the Last Song", @"radio" }, { @"The Artist's Next Album", @"next" }, { @"A Similar Album", @"similar" } } },
         { @"CacheBytes", @"Caching", @"Songs are kept on this Mac as they play, up to this much; the oldest go first",
           @"2147483648", { { @"500 MB", @"500000000" }, { @"1 GB", @"1073741824" }, { @"2 GB", @"2147483648" },
                            { @"5 GB", @"5368709120" }, { @"10 GB", @"10737418240" } } },
@@ -245,12 +282,42 @@ static NSString *presetName(NSArray *g)
 {
     NSString *g = choiceValue(choiceFor(@"GridSize"));
     [browser setOneClickPlay:pref(@"OneClickPlay", NO)];
+    [browser setPreviewButtons:pref(@"PreviewButtons", NO)];
     [browser setShowRatings:![choiceValue(choiceFor(@"RatingSystem")) isEqual:@"off"]];
     [browser setGridScale:[g isEqual:@"small"] ? 0.78f : ([g isEqual:@"large"] ? 1.3f : 1)];
 }
 
+- (void)applyNowPlayingOptions
+{
+    NSArray *times = [choiceValue(choiceFor(@"QuickSkipTimes")) componentsSeparatedByString:@"/"];
+    PKTrack *t = [player currentTrack];
+    BOOL longTrack = t && [t duration] > 20 * 60;
+    BOOL skip = pref(@"QuickSkip", NO) || (pref(@"LongForm", NO) && longTrack);
+    [nowView setOptions:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:pref(@"NPCodecRating", YES)], @"codecRating",
+        [NSNumber numberWithBool:pref(@"NPVolume", YES)], @"volume",
+        [NSNumber numberWithBool:pref(@"NPYear", YES)], @"year",
+        [NSNumber numberWithBool:pref(@"SideBySide", YES)], @"sideBySide",
+        [NSNumber numberWithBool:[choiceValue(choiceFor(@"SeekbarStyle")) isEqual:@"plain"]], @"plainSeek",
+        [NSNumber numberWithBool:skip], @"skip",
+        [NSNumber numberWithInt:[times count] == 2 ? [[times objectAtIndex:0] intValue] : 10], @"back",
+        [NSNumber numberWithInt:[times count] == 2 ? [[times objectAtIndex:1] intValue] : 30], @"forward", nil]];
+    if (t)
+        [nowView showTrack:t];                          /* the year, as set */
+}
+
+- (void)applySpeed
+{
+    [player setSpeed:pref(@"SpeedOn", NO) ? [choiceValue(choiceFor(@"PlaybackSpeed")) doubleValue] : 1];
+}
+
 - (void)applySettingsAtLaunch
 {
+    [player setLimiter:pref(@"Limiter", YES)];
+    [self applySpeed];
+    [self applyAppearance];
+    [self applyQuality];
+    [self applyNowPlayingOptions];
     NSString *uid = [[NSUserDefaults standardUserDefaults] stringForKey:@"OutputDevice"];
     [self applyEqualizer];
     [self applyLeveling];
@@ -265,8 +332,75 @@ static NSString *presetName(NSArray *g)
     PKTrack *t = [player currentTrack];
     if (!pref(@"Autoplay", NO) || stoppedByUser || offline || [player isLocal] || [player repeatAll] || !t)
         return;
+    {   /* an album played through: Album Direction */
+        NSString *dir = choiceValue(choiceFor(@"AutoplayAlbum")), *album = [t string:@"parentRatingKey"];
+        NSEnumerator *e = [[player items] objectEnumerator];
+        PKTrack *x;
+        BOOL oneAlbum = album != nil && [[player items] count] > 1;
+        while (oneAlbum && (x = [e nextObject]))
+            if (![[x string:@"parentRatingKey"] isEqual:album])
+                oneAlbum = NO;
+        if (oneAlbum && ![dir isEqual:@"radio"]) {
+            [browser setStatus:[dir isEqual:@"next"] ? @"Autoplay: the artist's next album" : @"Autoplay: a similar album"];
+            [NSThread detachNewThreadSelector:@selector(autoplayAlbumThread:) toTarget:self
+                                   withObject:[NSArray arrayWithObjects:t, dir, nil]];
+            return;
+        }
+    }
     [browser setStatus:@"Autoplay: playing a radio of the last song"];
     [NSThread detachNewThreadSelector:@selector(radioThread:) toTarget:self withObject:t];
+}
+
+static int byYear(id a, id b, void *ctx)             /* oldest first */
+{
+    int x = [a year], y = [b year];
+    return x < y ? NSOrderedAscending : (x > y ? NSOrderedDescending : NSOrderedSame);
+}
+
+/* the artist's next album (by year, round to the first), or the most similar one */
+- (void)autoplayAlbumThread:(NSArray *)a                /* last track, "next" | "similar" */
+{
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    PKTrack *t = [a objectAtIndex:0];
+    NSString *album = [t string:@"parentRatingKey"], *pick = nil;
+    PKClient *c = [session client];
+    if ([[a objectAtIndex:1] isEqual:@"next"] && [t string:@"grandparentRatingKey"]) {
+        NSArray *albums = [[c children:[t string:@"grandparentRatingKey"]] sortedArrayUsingFunction:byYear context:NULL];
+        int i, n = (int)[albums count];
+        for (i = 0; i < n; i++)
+            if ([[[albums objectAtIndex:i] ratingKey] isEqual:album]) {
+                pick = [[albums objectAtIndex:(i + 1) % n] ratingKey];
+                break;
+            }
+        if (n < 2)
+            pick = nil;
+    } else {
+        NSDictionary *mc = [c request:@"GET" path:[NSString stringWithFormat:@"/library/metadata/%@/similar?limit=5", album] query:nil];
+        NSEnumerator *e = [[PKItem itemsFromContainer:mc] objectEnumerator];
+        PKItem *x;
+        while (!pick && (x = [e nextObject]))
+            if ([x itemType] == PKTypeAlbum && ![[x ratingKey] isEqual:album])
+                pick = [x ratingKey];
+    }
+    {
+        PKItem *meta = pick ? [c metadata:pick] : nil;        /* for Recently Played: its name and cover */
+        [self performSelectorOnMainThread:@selector(gotAutoplayAlbum:)
+                               withObject:meta ? [NSArray arrayWithObjects:meta, t, nil] : [NSArray arrayWithObject:t] waitUntilDone:NO];
+    }
+    [pool release];
+}
+
+- (void)gotAutoplayAlbum:(NSArray *)a                   /* the album (or none), last track */
+{
+    if ([a count] < 2) {                                /* none: a radio, after all */
+        [NSThread detachNewThreadSelector:@selector(radioThread:) toTarget:self withObject:[a lastObject]];
+        return;
+    }
+    PKItem *album = [a objectAtIndex:0];
+    if (pref(@"AutoplayRecents", YES))
+        [self rememberPlayed:album];
+    [player playURI:[[session client] libraryURIForKey:[NSString stringWithFormat:@"/library/metadata/%@/children", [album ratingKey]]]
+            shuffle:NO startAt:nil];
 }
 
 /* ---- the account, the libraries (worker threads) ---- */
@@ -343,6 +477,25 @@ static int byServer(id a, id b, void *ctx)
 
 /* ---- pages ---- */
 
+static int keyState;          /* the Sage key: 0 not checked, 1 checking, 2 none, 3 set */
+
+- (void)forgetKeyState { keyState = 0; }
+
+- (void)keyStateThread
+{
+    NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
+    BOOL have = [self apiKey:[self sageKeyAccount] source:NULL] != nil;
+    [self performSelectorOnMainThread:@selector(gotKeyState:) withObject:[NSNumber numberWithBool:have] waitUntilDone:NO];
+    [pool release];
+}
+
+- (void)gotKeyState:(NSNumber *)have
+{
+    keyState = [have boolValue] ? 3 : 2;
+    if ([[browser page]->ident isEqual:@"settings"])
+        [self reloadSettings];
+}
+
 - (void)fillSettingsRoot:(SNPage *)p
 {
     NSDictionary *acct = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"PlexAccount"];
@@ -364,8 +517,12 @@ static int byServer(id a, id b, void *ctx)
     [r addObject:row(@"Experience", @"How Sonora looks and behaves", @"set:experience", @"sliders")];
     [r addObject:row(@"Playback", @"Output, equalizer, leveling, fades, caching", @"set:playback", @"speaker")];
     [r addObject:row(@"Downloads", @"When this Mac's copies are used", @"set:downloads", @"download")];
+    if (keyState == 0) {                               /* the keychain can stop to ask: never on this thread */
+        keyState = 1;
+        [NSThread detachNewThreadSelector:@selector(keyStateThread) toTarget:self withObject:nil];
+    }
     [r addObject:row(@"Sonic Sage & AI DJ", [NSString stringWithFormat:@"%@; %@", [self sageModelName:[self sageModel]],
-                                              [self apiKey:[self sageKeyAccount] source:NULL] ? @"key set" : @"no API key yet"],
+                                              keyState == 3 ? @"key set" : (keyState == 2 ? @"no API key yet" : @"checking the key\u2026")],
                      @"aisettings", @"sparkle")];
     [r addObject:row(@"Debugging", @"Logs and the engine's numbers", @"set:debug", @"bug")];
     [r addObject:row(@"About", [NSString stringWithFormat:@"Sonora %@", VERSION], @"set:about", @"info")];
@@ -451,22 +608,23 @@ static int byServer(id a, id b, void *ctx)
 {
     NSMutableArray *r = [NSMutableArray array];
     [r addObject:row(@"Appearance", @"The window and its title bar", @"set:appearance", nil)];
-    [r addObject:later(@"Player", @"How Now Playing looks")];
-    [r addObject:later(@"Home Screen", @"Which shelves Home shows, and in what order")];
+    [r addObject:row(@"Player", @"How Now Playing looks", @"set:player", nil)];
+    [r addObject:row(@"Home Screen", @"Which shelves Home shows, and in what order", @"set:home", nil)];
     [r addObject:choiceRow(@"GridSize")];
-    [r addObject:later(@"Font Size", @"Bigger or smaller words")];
+    [r addObject:choiceRow(@"FontSize")];
     [r addObject:choiceRow(@"RatingSystem")];
-    [r addObject:later(@"Show Album Codec Badges", @"FLAC, hi-res and the like on albums")];
+    [r addObject:toggleRow(@"Show Album Codec Badges", @"FLAC 44.1 / 16 and the like, on an album's page", @"CodecBadges", YES)];
     [r addObject:toggleRow(@"Show Popular Tracks", @"Mark an album's most played tracks", @"ShowPopularTracks", YES)];
-    [r addObject:later(@"Top Plays List Size", @"How many songs the most-played lists show")];
-    [r addObject:later(@"Bouncy Scrolling", @"Pages that spring back at the ends")];
-    [r addObject:later(@"Show Preview Buttons", @"Hear a bit of a track before playing it")];
+    [r addObject:choiceRow(@"TopPlaysSize")];
+    [r addObject:toggleRow(@"Show Preview Buttons", @"A button on each song: 30 seconds from its middle, the queue paused meanwhile",
+                           @"PreviewButtons", NO)];
     [r addObject:toggleRow(@"Search All Libraries", @"Search every music library on the server, not just this one",
                            @"SearchAllLibraries", NO)];
     [r addObject:toggleRow(@"Show Playlists from All Libraries", @"Else only the playlists of this library",
                            @"AllPlaylists", YES)];
     [r addObject:toggleRow(@"1-Click Playback", @"One click on a song plays it (else a double-click)", @"OneClickPlay", NO)];
-    [r addObject:later(@"Sync Recent Plays", @"Recent plays shared with your other players")];
+    [r addObject:toggleRow(@"Sync Recent Plays", @"Recently Played on Home also shows albums you played on other players "
+                           "(from your server's play history)", @"SyncRecentPlays", YES)];
     [r addObject:row(@"Desktop Integration", @"The Dashboard widget", @"set:desktop", nil)];
     [r addObject:withValue(row(@"Player Name", @"What your server and other players call this Mac", @"set-name", nil),
                            [session deviceName])];
@@ -512,8 +670,202 @@ static int widgetVersion(NSString *w)
                       "Sonora forward. Sonora needs to be open for it to work.")];
 }
 
+/* the shelves, in Home's order: chosen ones first, then the rest as the server lists them */
+- (NSArray *)homeShelves
+{
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *sec = [[self section] key];
+    NSArray *seen = [[ud dictionaryForKey:@"HomeHubsSeen"] objectForKey:sec ? sec : @""];
+    NSArray *order = [[[ud dictionaryForKey:@"HomeLayout"] objectForKey:sec ? sec : @""] objectForKey:@"order"];
+    NSMutableArray *out = [NSMutableArray array];
+    NSEnumerator *e = [order objectEnumerator];
+    NSString *ident;
+    NSDictionary *h;
+    while ((ident = [e nextObject])) {
+        NSEnumerator *se = [seen objectEnumerator];
+        while ((h = [se nextObject]))
+            if ([[h objectForKey:@"id"] isEqual:ident])
+                [out addObject:h];
+    }
+    e = [seen objectEnumerator];
+    while ((h = [e nextObject]))
+        if (![out containsObject:h])
+            [out addObject:h];
+    return out;
+}
+
+- (void)fillHomeScreen:(SNPage *)p
+{
+    NSString *sec = [[self section] key];
+    NSArray *hidden = [[[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"HomeLayout"] objectForKey:sec ? sec : @""]
+                       objectForKey:@"hidden"];
+    NSArray *shelves = [self homeShelves];
+    NSMutableArray *r = [NSMutableArray array];
+    int i;
+    [p add:sheader([NSString stringWithFormat:@"Editing %@ (on %@)", [[self section] title] ? [[self section] title] : @"",
+                    [session serverName] ? [session serverName] : @""], @"Each library has its own")];
+    for (i = 0; i < (int)[shelves count]; i++) {
+        NSDictionary *h = [shelves objectAtIndex:i];
+        BOOL off = [hidden containsObject:[h objectForKey:@"id"]];
+        NSMutableDictionary *d = withValue(row([h objectForKey:@"title"], off ? @"Hidden from Home" : nil,
+                                               [NSString stringWithFormat:@"set-shelf:%d", i], nil), off ? @"Hidden" : @"Shown");
+        [r addObject:d];
+    }
+    if (![shelves count])
+        [p note:@"Open Home once, then come back: its shelves are listed here"];
+    else
+        [p add:rows(r)];
+    [p add:paragraph(@"Click a shelf to show or hide it, or move it up or down.")];
+}
+
+- (void)shelfMenu:(int)i
+{
+    NSArray *shelves = [self homeShelves];
+    NSMenu *m = [[[NSMenu alloc] initWithTitle:@""] autorelease];
+    NSString *sec = [[self section] key];
+    NSArray *hidden = [[[[NSUserDefaults standardUserDefaults] dictionaryForKey:@"HomeLayout"] objectForKey:sec] objectForKey:@"hidden"];
+    NSDictionary *h;
+    NSMenuItem *it;
+    if (i < 0 || i >= (int)[shelves count])
+        return;
+    h = [shelves objectAtIndex:i];
+    [[m addItemWithTitle:[h objectForKey:@"title"] action:nil keyEquivalent:@""] setEnabled:NO];
+    it = [m addItemWithTitle:[hidden containsObject:[h objectForKey:@"id"]] ? @"Show on Home" : @"Hide from Home"
+                      action:@selector(shelfAction:) keyEquivalent:@""];
+    [it setTarget:self];
+    [it setTag:i * 10];
+    if (i > 0) {
+        it = [m addItemWithTitle:@"Move Up" action:@selector(shelfAction:) keyEquivalent:@""];
+        [it setTarget:self];
+        [it setTag:i * 10 + 1];
+    }
+    if (i + 1 < (int)[shelves count]) {
+        it = [m addItemWithTitle:@"Move Down" action:@selector(shelfAction:) keyEquivalent:@""];
+        [it setTarget:self];
+        [it setTag:i * 10 + 2];
+    }
+    [self popMenu:m];
+}
+
+- (void)shelfAction:(id)sender
+{
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *sec = [[self section] key];
+    NSMutableArray *ids = [NSMutableArray arrayWithArray:[[self homeShelves] valueForKey:@"id"]];
+    NSMutableDictionary *all = [NSMutableDictionary dictionaryWithDictionary:[ud dictionaryForKey:@"HomeLayout"]];
+    NSMutableDictionary *mine = [NSMutableDictionary dictionaryWithDictionary:[all objectForKey:sec]];
+    NSMutableArray *hidden = [NSMutableArray arrayWithArray:[mine objectForKey:@"hidden"]];
+    int i = (int)[sender tag] / 10, what = (int)[sender tag] % 10;
+    NSString *ident;
+    if (!sec || i >= (int)[ids count])
+        return;
+    ident = [ids objectAtIndex:i];
+    if (what == 0) {
+        if ([hidden containsObject:ident])
+            [hidden removeObject:ident];
+        else
+            [hidden addObject:ident];
+    } else {
+        int j = what == 1 ? i - 1 : i + 1;
+        [ids exchangeObjectAtIndex:i withObjectAtIndex:j];
+    }
+    [mine setObject:ids forKey:@"order"];
+    [mine setObject:hidden forKey:@"hidden"];
+    [all setObject:mine forKey:sec];
+    [ud setObject:all forKey:@"HomeLayout"];
+    [stacks[SNTabHome] removeAllObjects];               /* Home is built again when shown */
+    [self reloadSettings];
+}
+
+- (void)fillRadio:(SNPage *)p
+{
+    [p add:rows([NSArray arrayWithObjects:choiceRow(@"RadioDegrees"),
+                 later(@"Include External Media", @"Songs from servers shared with you, alongside your own"), nil])];
+}
+
+- (void)fillAutoplay:(SNPage *)p
+{
+    [p add:rows([NSArray arrayWithObjects:
+                 toggleRow(@"Enabled", @"When the queue runs out, keep the music going", @"Autoplay", NO),
+                 choiceRow(@"AutoplayAlbum"),
+                 toggleRow(@"Add to Recent Plays", @"What Autoplay starts shows in Home's Recently Played", @"AutoplayRecents", YES), nil])];
+}
+
+- (void)fillQuality:(SNPage *)p
+{
+    [p add:rows([NSArray arrayWithObjects:choiceRow(@"StreamConvert"), choiceRow(@"ConvertCodec"), choiceRow(@"ConvertKbps"), nil])];
+    [p add:paragraph([NSString stringWithFormat:@"Away from home means Sonora reaches your server over the internet (now: %@). "
+                      "Converted songs take a moment longer to start; downloads you've kept always play as they are.",
+                      [self converting] ? @"converting" : @"original files"])];
+}
+
+/* the server converts as Quality says: now? (at home: a plain http address on the LAN) */
+- (BOOL)converting
+{
+    NSString *mode = choiceValue(choiceFor(@"StreamConvert"));
+    BOOL away = ![[[session client] baseURL] hasPrefix:@"http://"];
+    return [mode isEqual:@"always"] || ([mode isEqual:@"away"] && away);
+}
+
+- (void)applyQuality
+{
+    if ([self converting])
+        [cache setConversion:choiceValue(choiceFor(@"ConvertCodec")) kbps:[choiceValue(choiceFor(@"ConvertKbps")) intValue]];
+    else
+        [cache setConversion:nil kbps:0];
+}
+
+- (void)fillPlayer:(SNPage *)p
+{
+    NSMutableArray *r = [NSMutableArray array];
+    [r addObject:toggleRow(@"Show Codec and Rating", @"The file's format and your stars, under the title", @"NPCodecRating", YES)];
+    [r addObject:toggleRow(@"Show Volume Control", @"Sonora's own volume slider", @"NPVolume", YES)];
+    [r addObject:choiceRow(@"SeekbarStyle")];
+    [r addObject:toggleRow(@"Side by Side Layout", @"The queue beside the player (else the queue takes the whole window)",
+                           @"SideBySide", YES)];
+    [r addObject:toggleRow(@"Show Album Year", @"After the album's name", @"NPYear", YES)];
+    [r addObject:toggleRow(@"Show Full Player", @"Open Now Playing when you start playing something", @"ShowFullPlayer", NO)];
+    [r addObject:toggleRow(@"Music Playback Speed", @"Lets you play faster or slower, at the same pitch", @"SpeedOn", NO)];
+    if (pref(@"SpeedOn", NO))
+        [r addObject:choiceRow(@"PlaybackSpeed")];
+    [r addObject:toggleRow(@"Use Long-form Controls", @"For tracks over 20 minutes: skip buttons, and they start where you left off",
+                           @"LongForm", NO)];
+    [r addObject:toggleRow(@"Music Quick Skip", @"Skip back and forward within a song", @"QuickSkip", NO)];
+    [r addObject:choiceRow(@"QuickSkipTimes")];
+    [p add:rows(r)];
+}
+
+static NSColor *backgroundColorFor(NSString *k)
+{
+    if ([k isEqual:@"charcoal"])  return [NSColor colorWithDeviceRed:0.16 green:0.16 blue:0.17 alpha:1];
+    if ([k isEqual:@"midnight"])  return [NSColor colorWithDeviceRed:0.07 green:0.10 blue:0.22 alpha:1];
+    if ([k isEqual:@"red"])       return [NSColor colorWithDeviceRed:0.28 green:0.05 blue:0.06 alpha:1];
+    if ([k isEqual:@"forest"])    return [NSColor colorWithDeviceRed:0.06 green:0.18 blue:0.10 alpha:1];
+    if ([k isEqual:@"aubergine"]) return [NSColor colorWithDeviceRed:0.20 green:0.07 blue:0.20 alpha:1];
+    return nil;
+}
+
+- (void)applyAppearance
+{
+    NSString *f = choiceValue(choiceFor(@"FontSize"));
+    SNSetBackdropMode([choiceValue(choiceFor(@"Theme")) isEqual:@"black"] ? SNBackdropBlack :
+                      ([choiceValue(choiceFor(@"BackgroundStyle")) isEqual:@"plain"] ? SNBackdropPlain : SNBackdropBlur));
+    SNSetBackdropColor(backgroundColorFor(choiceValue(choiceFor(@"BackgroundColor"))), pref(@"PreferCustomBackground", NO));
+    [browser setFontScale:[f isEqual:@"small"] ? 0.9f : ([f isEqual:@"large"] ? 1.15f : 1)];
+    [nowView refreshArt];
+    [nowBar refreshArt];
+    [browser refreshArt];
+}
+
 - (void)fillAppearance:(SNPage *)p
 {
+    NSMutableArray *r = [NSMutableArray array];
+    [r addObject:choiceRow(@"Theme")];
+    [r addObject:choiceRow(@"BackgroundStyle")];
+    [r addObject:choiceRow(@"BackgroundColor")];
+    [r addObject:toggleRow(@"Prefer Custom Backgrounds", @"Use the Background Color even while something's playing",
+                           @"PreferCustomBackground", NO)];
+    [p add:rows(r)];
     NSMutableDictionary *t = row(@"Show Title Bar", @"Else Sonora draws its own window buttons, and the top drags it",
                                  @"set-titlebar", nil);
     [t setObject:[NSNumber numberWithBool:titleBar] forKey:@"toggle"];
@@ -539,7 +891,8 @@ static int widgetVersion(NSString *w)
     int xf = [[NSUserDefaults standardUserDefaults] integerForKey:@"Crossfade"];
     NSMutableDictionary *d;
     [r addObject:row(@"Audio Output", [self outputName], @"set:output", nil)];
-    [r addObject:later(@"Quality", @"Smaller copies over a slow connection; the original files for now")];
+    [r addObject:withValue(row(@"Quality", @"Have the server convert songs, at home or away", @"set:quality", nil),
+                           choiceName(choiceFor(@"StreamConvert")))];
     [r addObject:withValue(row(@"Loudness Leveling", @"Every song at the same loudness, by your server's analysis",
                                @"set:leveling", nil), leveling ? @"On" : @"Off")];
     [r addObject:withValue(row(@"Crossfade", @"Between songs (never within an album)", @"crossfade", nil),
@@ -552,8 +905,9 @@ static int widgetVersion(NSString *w)
     [r addObject:withValue(row(@"Equalizer", @"Ten bands, with presets", @"set:eq", nil),
                            pref(@"EQOn", NO) ? presetName(eqGains()) : @"Off")];
     [r addObject:later(@"Remote Control", @"Control other players, and let them control this one")];
-    [r addObject:later(@"Radio", @"How stations pick their songs")];
-    [r addObject:toggleRow(@"Autoplay", @"When the queue runs out, keep going with a radio of the last song", @"Autoplay", NO)];
+    [r addObject:withValue(row(@"Radio", @"How far stations wander", @"set:radio", nil), choiceName(choiceFor(@"RadioDegrees")))];
+    [r addObject:withValue(row(@"Autoplay", @"Keep the music going when the queue runs out", @"set:autoplay", nil),
+                           pref(@"Autoplay", NO) ? @"On" : @"Off")];
     [r addObject:withValue(choiceRow(@"CacheBytes"), bytesText([choiceValue(choiceFor(@"CacheBytes")) longLongValue]))];
     [p add:rows(r)];
 }
@@ -606,7 +960,9 @@ static int widgetVersion(NSString *w)
     [t setObject:[NSNumber numberWithBool:leveling] forKey:@"toggle"];
     if (!leveling)
         [pre setObject:@"Turn Loudness Leveling on to use it" forKey:@"sub"];
-    [p add:rows([NSArray arrayWithObjects:t, pre, nil])];
+    [p add:rows([NSArray arrayWithObjects:t, pre,
+                 toggleRow(@"Limiter", @"Catches peaks instead of turning songs and equalizer boosts down: louder, never clipping",
+                           @"Limiter", YES), nil])];
     [self levelingReadout:p];
     [p add:paragraph(@"Neighbouring songs from one album keep the album's own levels, so quiet tracks stay quiet; "
                       "songs from different albums are brought to the same loudness. Songs your server hasn't "
@@ -642,8 +998,7 @@ static int widgetVersion(NSString *w)
 - (void)fillDownloadSettings:(SNPage *)p
 {
     NSMutableArray *r = [NSMutableArray array];
-    [r addObject:later(@"Quality", @"Smaller copies of big files; the original files for now")];
-    [r addObject:later(@"Downloads in Low Data Mode", @"Whether to download on a metered connection")];
+    [r addObject:choiceRow(@"DownloadConvert")];
     [r addObject:choiceRow(@"PreferDownloads")];
     [r addObject:toggleRow(@"Refresh Downloads", @"When Sonora starts, fetch songs added to downloaded playlists and albums",
                            @"RefreshDownloads", YES)];
@@ -739,6 +1094,11 @@ static int widgetVersion(NSString *w)
     else if ([i isEqual:@"set:debug"])     [self fillDebug:p];
     else if ([i isEqual:@"set:about"])     [self fillAbout:p];
     else if ([i isEqual:@"set:desktop"])   [self fillDesktop:p];
+    else if ([i isEqual:@"set:player"])    [self fillPlayer:p];
+    else if ([i isEqual:@"set:home"])      [self fillHomeScreen:p];
+    else if ([i isEqual:@"set:quality"])   [self fillQuality:p];
+    else if ([i isEqual:@"set:radio"])     [self fillRadio:p];
+    else if ([i isEqual:@"set:autoplay"])  [self fillAutoplay:p];
     else if ([i hasPrefix:@"set:"] && [[NSArray arrayWithObjects:@"set:thanks", @"set:licenses", @"set:privacy", nil] containsObject:i])
         [self fillAboutText:p which:[i substringFromIndex:4]];
     else if ([i hasPrefix:@"set-choice:"]) [self fillChoice:p key:[i substringFromIndex:11]];
@@ -798,10 +1158,20 @@ static int widgetVersion(NSString *w)
             [player setSweetFades:on];
         else if ([key isEqual:@"EQOn"])
             [self applyEqualizer];
-        else if ([key isEqual:@"OneClickPlay"])
+        else if ([key isEqual:@"OneClickPlay"] || [key isEqual:@"PreviewButtons"])
             [self applyBrowserSettings];
         else if ([key isEqual:@"AllPlaylists"])
             [self resetPlaylists];
+        else if ([key isEqual:@"PreferCustomBackground"])
+            [self applyAppearance];
+        else if ([key isEqual:@"SyncRecentPlays"] || [key isEqual:@"CodecBadges"])
+            [stacks[SNTabHome] removeAllObjects];
+        else if ([key isEqual:@"Limiter"])
+            [player setLimiter:on];
+        else if ([key isEqual:@"SpeedOn"])
+            [self applySpeed];
+        else if ([key hasPrefix:@"NP"] || [key isEqual:@"QuickSkip"] || [key isEqual:@"LongForm"] || [key isEqual:@"SideBySide"])
+            [self applyNowPlayingOptions];
         [self reloadSettings];
     } else if ([a hasPrefix:@"set-pick:"]) {
         NSString *kv = [a substringFromIndex:9];
@@ -821,6 +1191,15 @@ static int widgetVersion(NSString *w)
             [self applyBrowserSettings];
         } else if ([key isEqual:@"RatingSystem"])
             [self applyBrowserSettings];
+        else if ([key isEqual:@"Theme"] || [key isEqual:@"BackgroundStyle"] || [key isEqual:@"BackgroundColor"] ||
+                 [key isEqual:@"FontSize"])
+            [self applyAppearance];
+        else if ([key isEqual:@"StreamConvert"] || [key isEqual:@"ConvertCodec"] || [key isEqual:@"ConvertKbps"])
+            [self applyQuality];
+        else if ([key isEqual:@"PlaybackSpeed"])
+            [self applySpeed];
+        else if ([key isEqual:@"SeekbarStyle"] || [key isEqual:@"QuickSkipTimes"])
+            [self applyNowPlayingOptions];
         else if ([key isEqual:@"LevelingPreamp"]) {
             [self applyLeveling];
             [self performSelector:@selector(reloadSettings) withObject:nil afterDelay:1.0];

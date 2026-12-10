@@ -138,3 +138,56 @@ void sa_eq_run(const sa_eq_design *d, sa_eq_state *st, float *buf, int frames)
             st->z[i][ch][1] = z2;
         }
 }
+
+/* ---- limiter ---- */
+
+void sa_limiter_init(sa_limiter *l, int rate, float ceiling)
+{
+    memset(l, 0, sizeof *l);
+    l->look = rate / 200;                               /* 5 ms */
+    if (l->look > SA_LIM_MAXLOOK)
+        l->look = SA_LIM_MAXLOOK;
+    l->release = rate / 10;                             /* 100 ms */
+    l->ceiling = ceiling;
+    l->env = 1;
+    l->pend = l->look;                                  /* starts with look frames of silence */
+}
+
+static void limit_block(sa_limiter *l, float *buf, int n)
+{
+    int total, j;
+    float t = 1, up = 1.0f / l->release, down = 1.0f / l->look, env = l->env, least = 1;
+    memcpy(l->dl + 2 * l->pend, buf, (size_t)n * 2 * sizeof(float));
+    total = l->pend + n;
+    /* the gain each frame needs, reached gradually over the look-ahead before it */
+    for (j = total - 1; j >= 0; j--) {
+        float a = fabsf(l->dl[2 * j]), b = fabsf(l->dl[2 * j + 1]), pk = a > b ? a : b;
+        float r = pk > l->ceiling ? l->ceiling / pk : 1;
+        t += down;
+        if (r < t)
+            t = r;
+        l->tgt[j] = t;
+    }
+    for (j = 0; j < n; j++) {                           /* out: the oldest n frames */
+        env += up;
+        if (env > l->tgt[j])
+            env = l->tgt[j];
+        if (env < least)
+            least = env;
+        buf[2 * j] = l->dl[2 * j] * env;
+        buf[2 * j + 1] = l->dl[2 * j + 1] * env;
+    }
+    memmove(l->dl, l->dl + 2 * n, (size_t)l->pend * 2 * sizeof(float));
+    l->env = env;
+    l->reduced_db = least < 1 ? 20 * log10f(least) : l->reduced_db * 0.98f;
+}
+
+void sa_limiter_run(sa_limiter *l, float *buf, int frames)
+{
+    while (frames > 0) {
+        int n = frames > SA_LIM_BLOCK ? SA_LIM_BLOCK : frames;
+        limit_block(l, buf, n);
+        buf += 2 * n;
+        frames -= n;
+    }
+}

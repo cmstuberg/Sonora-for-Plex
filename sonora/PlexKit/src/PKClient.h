@@ -63,6 +63,11 @@
 /* Relative URLs (fetch with -headers): art scaled by the server, and the original file. */
 - (NSString *)artPath:(NSString *)thumb width:(int)w height:(int)h;
 - (NSString *)fileURLForTrack:(PKTrack *)t;                         /* absolute */
+/* The server converting a track (codec "opus" | "aac" | "mp3", kbps): url (start), decision
+ * (to GET first, in the same session), headers (to send with both), ext. Measured on PMS
+ * 1.43: the converter needs X-Plex-Platform Generic, location=lan, the codec named in two
+ * profile lines, and the decision before the start; Opus comes as Ogg, AAC as ADTS. */
+- (NSDictionary *)conversionForTrack:(PKTrack *)t codec:(NSString *)codec kbps:(int)kbps;
 
 /* ---- play queues ---- */
 /* "server://<machine>/com.plexapp.plugins.library/library/metadata/<id>" */

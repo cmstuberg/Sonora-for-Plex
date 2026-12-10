@@ -1,4 +1,5 @@
 #import "PKClient.h"
+#include <time.h>
 #import "PKJSON.h"
 
 #include <unistd.h>
@@ -269,6 +270,33 @@
 {
     NSString *k = [t partKey];
     return k && baseURL ? [baseURL stringByAppendingString:k] : nil;
+}
+
+- (NSDictionary *)conversionForTrack:(PKTrack *)t codec:(NSString *)codec kbps:(int)kbps
+{
+    static unsigned serial;
+    NSString *container = [codec isEqual:@"opus"] ? @"ogg" : ([codec isEqual:@"aac"] ? @"adts" : @"mp3");
+    NSString *ext = [codec isEqual:@"opus"] ? @"ogg" : ([codec isEqual:@"aac"] ? @"aac" : @"mp3");
+    NSString *path = [t key] ? [t key] : [NSString stringWithFormat:@"/library/metadata/%@", [t ratingKey]];
+    NSMutableDictionary *h = [NSMutableDictionary dictionaryWithDictionary:[self headers]];
+    NSMutableString *ep = [NSMutableString stringWithString:path];
+    NSString *q;
+    if (!baseURL || ![t ratingKey])
+        return nil;
+    [ep replaceOccurrencesOfString:@"/" withString:@"%2F" options:0 range:NSMakeRange(0, [ep length])];   /* (10.4-safe) */
+    [h setObject:@"Generic" forKey:@"X-Plex-Platform"];
+    [h setObject:[NSString stringWithFormat:
+                  @"add-transcode-target(type=musicProfile&context=streaming&protocol=http&container=%@&audioCodec=%@)"
+                   "+add-transcode-target-audio-codec(type=musicProfile&context=streaming&protocol=http&audioCodec=%@)",
+                  container, codec, codec] forKey:@"X-Plex-Client-Profile-Extra"];
+    [h removeObjectForKey:@"Accept"];
+    q = [NSString stringWithFormat:@"path=%@&mediaIndex=0&partIndex=0&protocol=http&directPlay=0&directStream=0"
+         "&musicBitrate=%d&session=sonora-%@-%u-%u&hasMDE=1&location=lan",
+         ep, kbps, [t ratingKey], (unsigned)time(NULL), ++serial];
+    return [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSString stringWithFormat:@"%@/music/:/transcode/universal/start.%@?%@", baseURL, ext, q], @"url",
+            [NSString stringWithFormat:@"%@/music/:/transcode/universal/decision?%@", baseURL, q], @"decision",
+            h, @"headers", ext, @"ext", nil];
 }
 
 /* ---- play queues ---- */

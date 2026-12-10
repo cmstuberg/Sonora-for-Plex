@@ -105,7 +105,8 @@ enum { SNTabHome, SNTabLibrary, SNTabSearch, SNTabDownloads, SNTabSettings, SNTa
 - (void)browserNeed:(SNSection *)s from:(int)index;                  /* load items index.. (NSNull now) */
 - (void)browserToolbar:(NSString *)action page:(SNPage *)p;          /* sort play shuffle add */
 - (void)browserZoomed:(SNPage *)p;                                   /* p->zoom changed: keep it */
-- (void)browserEQ:(SNSection *)s done:(BOOL)done;                    /* a slider moved (done: let go) */
+- (void)browserEQ:(SNSection *)s done:(BOOL)done;
+- (void)browserPreview:(PKTrack *)t;                                 /* a track's preview button */                    /* a slider moved (done: let go) */
 @end
 
 typedef struct {
@@ -131,7 +132,7 @@ typedef struct {
     int                  hdragCell;       /* the shelf bar being dragged, or -1 */
     int                  zoomCell;        /* the toolbar whose zoom knob is dragged, or -1 */
     int                  eqCell, eqBand;
-    BOOL                 oneClick, noRatings;   /* settings: a click plays a track; no stars */
+    BOOL                 oneClick, noRatings, previewButtons;   /* settings: a click plays a track; no stars */
     float                gridScale;       /* settings: Grid Size (1: normal) */  /* the equalizer being dragged (or -1), its band */
     BOOL                 railDrag, queueActive;
     CATextLayer         *rail[40];        /* the A-Z letters */
@@ -163,6 +164,8 @@ typedef struct {
 - (void)setZoom:(float)z;                         /* grid tiles at least z wide (80-260) */
 - (void)setQueueActive:(BOOL)yn;
 - (void)setOneClickPlay:(BOOL)yn;
+- (void)setPreviewButtons:(BOOL)yn;
+- (void)setFontScale:(float)f;                    /* 0.9 small, 1, 1.15 large */
 - (void)setShowRatings:(BOOL)yn;
 - (void)setGridScale:(float)f;                    /* tiles' default size: 0.8 small, 1, 1.25 large */
 - (float)gridScale;

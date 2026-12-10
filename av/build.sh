@@ -45,13 +45,13 @@ ffcpu() { case $1 in g3) echo 750 ;; g4) echo 7400 ;; g5) echo 970 ;; esac; }
 log() { echo "==> [$1] $2"; }
 
 COMPONENTS="--disable-everything \
-  --enable-decoder=aac,mp3float,mp3,flac,alac,wavpack \
+  --enable-decoder=aac,mp3float,mp3,flac,alac,wavpack,opus \
   --enable-decoder=pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be \
   --enable-decoder=pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_u8,pcm_s8 \
-  --enable-demuxer=mov,mp3,aac,flac,wav,aiff,wv \
-  --enable-parser=aac,mpegaudio,flac \
+  --enable-demuxer=mov,mp3,aac,flac,wav,aiff,wv,ogg,matroska \
+  --enable-parser=aac,mpegaudio,flac,opus \
   --enable-protocol=file \
-  --enable-filter=abuffer,abuffersink,volume,aformat,aresample \
+  --enable-filter=abuffer,abuffersink,volume,aformat,aresample,atempo \
   --enable-swresample"
 
 build_ffmpeg() {

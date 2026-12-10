@@ -73,5 +73,8 @@
 - (void)applyLeveling;
 - (void)applyLocalFiles;                                /* downloads to the cache, as Prefer Downloaded Media says */
 - (void)queueEnded;                                     /* Autoplay */
+- (void)applyNowPlayingOptions;                         /* Player settings to Now Playing */
+- (void)applyQuality;                                   /* Quality: converted or original files */
+- (void)forgetKeyState;                                 /* the Sage key changed: check it again */
 - (void)settingsEQ:(SNSection *)s done:(BOOL)done;      /* an equalizer knob moved */
 @end

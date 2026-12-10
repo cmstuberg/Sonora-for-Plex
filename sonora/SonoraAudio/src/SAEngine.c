@@ -16,6 +16,10 @@
 #include <CoreAudio/CoreAudio.h>
 
 #include <libswresample/swresample.h>
+#include <libavfilter/avfilter.h>
+#include <libavfilter/buffersrc.h>
+#include <libavfilter/buffersink.h>
+#include <libavutil/opt.h>
 #include <libavutil/channel_layout.h>
 
 #define CHUNK          4096          /* frames decoded per turn */
@@ -41,6 +45,7 @@ typedef struct bound {               /* track `index` starts at ring frame `fram
     uint32_t frame;
     int      index;
     double   start;                  /* seconds into the track at that frame (seeks) */
+    double   speed;                  /* playback speed from there (1: as recorded) */
 } bound;
 
 struct sa_engine {
@@ -98,6 +103,18 @@ struct sa_engine {
     sa_eq_design    eq[2];
     volatile int    eq_slot;         /* the design the render thread uses; -1: off */
     sa_eq_state     eq_state;        /* render thread only */
+    float           eq_gains[SA_EQ_BANDS], eq_pre;
+    int             eq_on;
+
+    /* limiter (render thread), and whether it's on */
+    sa_limiter      lim;
+    volatile int    limit, lim_reset;
+
+    /* speed: an atempo filter after the resampler, kept across tracks like it */
+    double          speed;
+    AVFilterGraph  *tgraph;
+    AVFilterContext *tsrc, *tsink;
+    AVFrame        *tin, *tout;
 };
 
 static int current_index(sa_engine *eng, double *pos);
@@ -116,6 +133,12 @@ static OSStatus render_cb(void *ref, AudioUnitRenderActionFlags *flags, const Au
         eng->primed = 1;
     if (got && slot >= 0)
         sa_eq_run(&eng->eq[slot], &eng->eq_state, out, (int)got);
+    if (eng->lim_reset) {
+        sa_limiter_init(&eng->lim, eng->out_rate, PEAK_CEILING);
+        eng->lim_reset = 0;
+    }
+    if (got && eng->limit)
+        sa_limiter_run(&eng->lim, out, (int)got);
     if (vol < 0.999f) {
         /* volume curve: squared, so the slider feels even */
         sa_dsp_scale(out, (int)got * 2, vol * vol);
@@ -234,6 +257,87 @@ static int ensure_rbuf(sa_engine *eng, int frames)
     return 0;
 }
 
+/* ---- speed: atempo (pitch kept) ---- */
+
+static void tempo_free(sa_engine *eng)
+{
+    avfilter_graph_free(&eng->tgraph);
+    eng->tsrc = eng->tsink = NULL;
+}
+
+static int tempo_setup(sa_engine *eng)
+{
+    char args[160];
+    AVFilterContext *t = NULL;
+    const enum AVSampleFormat fmts[] = { AV_SAMPLE_FMT_FLT, AV_SAMPLE_FMT_NONE };
+    tempo_free(eng);
+    if (!(eng->tgraph = avfilter_graph_alloc()))
+        return -1;
+    snprintf(args, sizeof args, "sample_rate=%d:sample_fmt=flt:channel_layout=stereo:time_base=1/%d",
+             eng->out_rate, eng->out_rate);
+    if (avfilter_graph_create_filter(&eng->tsrc, avfilter_get_by_name("abuffer"), "in", args, NULL, eng->tgraph) < 0)
+        goto fail;
+    if (avfilter_graph_create_filter(&eng->tsink, avfilter_get_by_name("abuffersink"), "out", NULL, NULL, eng->tgraph) < 0)
+        goto fail;
+    av_opt_set_int_list(eng->tsink, "sample_fmts", fmts, AV_SAMPLE_FMT_NONE, AV_OPT_SEARCH_CHILDREN);
+    snprintf(args, sizeof args, "tempo=%.4f", eng->speed);
+    if (avfilter_graph_create_filter(&t, avfilter_get_by_name("atempo"), "tempo", args, NULL, eng->tgraph) < 0 ||
+        avfilter_link(eng->tsrc, 0, t, 0) < 0 || avfilter_link(t, 0, eng->tsink, 0) < 0 ||
+        avfilter_graph_config(eng->tgraph, NULL) < 0)
+        goto fail;
+    if (!eng->tin)
+        eng->tin = av_frame_alloc();
+    if (!eng->tout)
+        eng->tout = av_frame_alloc();
+    return eng->tin && eng->tout ? 0 : -1;
+fail:
+    tempo_free(eng);
+    return -1;
+}
+
+/* n frames (f NULL: the end, flush) through the tempo filter, on to emit */
+static int tempo_emit(sa_engine *eng, const float *f, int n, unsigned gen)
+{
+    int r;
+    if (eng->speed > 0.999 && eng->speed < 1.001 && !eng->tgraph)
+        return f ? emit(eng, f, n, gen) : 0;
+    if (!eng->tgraph) {
+        if (!f)
+            return 0;
+        if (tempo_setup(eng) < 0) {
+            eng->speed = 1;                        /* no filter: as recorded */
+            return emit(eng, f, n, gen);
+        }
+    }
+    if (f) {
+        AVChannelLayout st = (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
+        av_frame_unref(eng->tin);
+        eng->tin->nb_samples = n;
+        eng->tin->format = AV_SAMPLE_FMT_FLT;
+        eng->tin->sample_rate = eng->out_rate;
+        av_channel_layout_copy(&eng->tin->ch_layout, &st);
+        if (av_frame_get_buffer(eng->tin, 0) < 0)
+            return -1;
+        memcpy(eng->tin->data[0], f, (size_t)n * 2 * sizeof(float));
+        r = av_buffersrc_add_frame(eng->tsrc, eng->tin);
+    } else
+        r = av_buffersrc_add_frame(eng->tsrc, NULL);   /* the end: let it go */
+    if (r < 0)
+        return -1;
+    for (;;) {
+        r = av_buffersink_get_frame(eng->tsink, eng->tout);
+        if (r < 0)
+            break;
+        r = emit(eng, (const float *)eng->tout->data[0], eng->tout->nb_samples, gen);
+        av_frame_unref(eng->tout);
+        if (r < 0)
+            return -1;
+    }
+    if (!f)
+        tempo_free(eng);                           /* flushed: a new one next time */
+    return 0;
+}
+
 /* Drain the resampler's tail into the ring and drop it. */
 static int flush_swr(sa_engine *eng, unsigned gen)
 {
@@ -243,7 +347,7 @@ static int flush_swr(sa_engine *eng, unsigned gen)
     if (ensure_rbuf(eng, 4096) == 0) {
         uint8_t *o = (uint8_t *)eng->rbuf;
         while ((got = swr_convert(eng->swr, &o, 4096, NULL, 0)) > 0)
-            if (emit(eng, eng->rbuf, got, gen) < 0)
+            if (tempo_emit(eng, eng->rbuf, got, gen) < 0)
                 break;
     }
     swr_free(&eng->swr);
@@ -287,6 +391,7 @@ static void add_bound(sa_engine *eng, int index, double start)
     eng->bounds[eng->nbounds].frame = at;
     eng->bounds[eng->nbounds].index = index;
     eng->bounds[eng->nbounds].start = start;
+    eng->bounds[eng->nbounds].speed = eng->tgraph || eng->speed < 0.999 || eng->speed > 1.001 ? eng->speed : 1;
     eng->nbounds++;
 }
 
@@ -300,8 +405,11 @@ static float track_gain(sa_engine *eng, qitem *it)
     if (db > 0 && it->peak <= 0)
         db = 0;
     g = (float)pow(10.0, db / 20.0);
-    if (it->peak > 0 && g * it->peak > PEAK_CEILING)
-        g = PEAK_CEILING / (float)it->peak;
+    {   /* with the limiter on, peaks may go up to 6 dB over: it catches them */
+        float cap = eng->limit ? PEAK_CEILING * 2.0f : PEAK_CEILING;
+        if (it->peak > 0 && g * it->peak > cap)
+            g = cap / (float)it->peak;
+    }
     it->applied_db = 20.0 * log10(g);
     return g;
 }
@@ -324,6 +432,7 @@ static void free_item(qitem *it)
 static void finish_decoding(sa_engine *eng, unsigned gen)
 {
     flush_swr(eng, gen);
+    tempo_emit(eng, NULL, 0, gen);
     emit_flush(eng, gen);
     eng->dec_index = -1;
     eng->decode_done = 1;
@@ -456,9 +565,9 @@ static void *decode_main(void *arg)
                 o = (uint8_t *)eng->rbuf;
                 got = swr_convert(eng->swr, &o, cap, &in, n);
                 if (got > 0)
-                    emit(eng, eng->rbuf, got, gen);
+                    tempo_emit(eng, eng->rbuf, got, gen);
             } else {
-                emit(eng, eng->dbuf, n, gen);
+                tempo_emit(eng, eng->dbuf, n, gen);
             }
             continue;
         }
@@ -586,6 +695,8 @@ sa_engine *sa_engine_create(int out_rate, int offline, char *err, int errlen)
     eng->volume = 1.0f;
     eng->ovl_index = -1;
     eng->eq_slot = -1;
+    eng->speed = 1;
+    sa_limiter_init(&eng->lim, eng->out_rate > 0 ? eng->out_rate : 44100, PEAK_CEILING);
     eng->dbuf = malloc(CHUNK * 2 * sizeof(float));
     if (!eng->dbuf || sa_ring_init(&eng->ring, (uint32_t)eng->out_rate * RING_SECONDS) < 0) {
         if (err)
@@ -625,6 +736,9 @@ void sa_engine_destroy(sa_engine *eng)
         pthread_join(eng->thread, NULL);
     }
     sa_decoder_close(eng->dec);
+    tempo_free(eng);
+    av_frame_free(&eng->tin);
+    av_frame_free(&eng->tout);
     swr_free(&eng->swr);
     for (i = 0; i < eng->qn; i++)
         free_item(&eng->q[i]);
@@ -702,6 +816,7 @@ static void halt_locked(sa_engine *eng)
     }
     swr_free(&eng->swr);
     eng->swr_in_rate = 0;
+    tempo_free(eng);                             /* the next start makes one at the speed then */
     sa_ring_reset(&eng->ring);
     reset_hold(eng);
     eng->primed = 0;
@@ -842,7 +957,8 @@ static int current_index(sa_engine *eng, double *pos)
     if (idx < 0)
         return eng->nbounds ? eng->bounds[0].index : -1;
     if (pos)
-        *pos = eng->bounds[idx].start + (double)(uint32_t)(played - eng->bounds[idx].frame) / eng->out_rate;
+        *pos = eng->bounds[idx].start +
+               (double)(uint32_t)(played - eng->bounds[idx].frame) / eng->out_rate * eng->bounds[idx].speed;
     return eng->bounds[idx].index;
 }
 
@@ -904,12 +1020,45 @@ void sa_engine_set_eq(sa_engine *eng, int on, const float *gains_db, float pream
     int next;
     if (!on || !gains_db) {
         eng->eq_slot = -1;
+        eng->eq_on = 0;
         return;
     }
-    /* write the slot the render thread isn't reading, then switch to it */
+    memcpy(eng->eq_gains, gains_db, sizeof eng->eq_gains);
+    eng->eq_pre = preamp_db;
+    eng->eq_on = 1;
+    /* write the slot the render thread isn't reading, then switch to it. With the
+     * limiter on, no headroom: boosts are as loud as they're set and it catches peaks */
     next = eng->eq_slot == 0 ? 1 : 0;
-    sa_eq_make(&eng->eq[next], eng->out_rate, gains_db, preamp_db);
+    {
+        float top = 0;
+        int i;
+        for (i = 0; i < SA_EQ_BANDS; i++)
+            if (gains_db[i] > top)
+                top = gains_db[i];
+        sa_eq_make(&eng->eq[next], eng->out_rate, gains_db, preamp_db + (eng->limit ? top : 0));
+    }
     eng->eq_slot = next;
+}
+
+void sa_engine_set_limiter(sa_engine *eng, int on)
+{
+    if (on == eng->limit)
+        return;
+    eng->lim_reset = 1;
+    eng->limit = on;
+    if (eng->eq_on && eng->eq_slot >= 0)
+        sa_engine_set_eq(eng, 1, eng->eq_gains, eng->eq_pre);
+}
+
+void sa_engine_set_speed(sa_engine *eng, double speed)
+{
+    if (speed < 0.5)
+        speed = 0.5;
+    if (speed > 2.0)
+        speed = 2.0;
+    pthread_mutex_lock(&eng->lock);
+    eng->speed = speed;                          /* from the next (re)start: seek to hear it now */
+    pthread_mutex_unlock(&eng->lock);
 }
 
 int sa_engine_set_output_device(sa_engine *eng, unsigned device, char *err, int errlen)
@@ -983,6 +1132,12 @@ int sa_engine_render(sa_engine *eng, float *out, int n)
         int slot = eng->eq_slot;
         if (got && slot >= 0)
             sa_eq_run(&eng->eq[slot], &eng->eq_state, out + 2 * done, (int)got);
+        if (eng->lim_reset) {
+            sa_limiter_init(&eng->lim, eng->out_rate, PEAK_CEILING);
+            eng->lim_reset = 0;
+        }
+        if (got && eng->limit)
+            sa_limiter_run(&eng->lim, out + 2 * done, (int)got);
         done += (int)got;
         if (!got) {
             if (eng->decode_done && sa_ring_avail(&eng->ring) == 0)

@@ -47,6 +47,8 @@ static void check(int ok, const char *name, const char *fmt, double a, double b)
 }
 
 /* Play files (NULL-terminated) offline at out_rate; returns malloc'd frames. */
+static double speed = 1;      /* render(): playback speed */
+
 static float *render(const char **names, int out_rate, double gain_db, double peak,
                      int start_index, double start_sec, int *frames_out)
 {
@@ -62,6 +64,8 @@ static float *render(const char **names, int out_rate, double gain_db, double pe
     }
     if (xfade > 0)
         sa_engine_set_crossfade(eng, xfade);
+    if (speed != 1)
+        sa_engine_set_speed(eng, speed);
     for (i = 0; names[i]; i++) {
         sa_track t;
         t.fade_in = i > 0 && fadeIn;
@@ -314,6 +318,29 @@ static void test_eq(void)
     check(fabs(p + 9) < 0.6, "4 kHz down by the headroom", "%.2f dB (want %.0f)", p, -9);
 }
 
+static void test_limiter(void)
+{
+    static float buf[48000 * 2];
+    sa_limiter l;
+    int i, n = 48000;
+    double p;
+    printf("limiter\n");
+    sa_limiter_init(&l, 48000, 0.8912509f);
+    for (i = 0; i < n; i++)
+        buf[2 * i] = buf[2 * i + 1] = 1.5f * (float)sin(2 * M_PI * 1000 * i / 48000.0);
+    sa_limiter_run(&l, buf, n);
+    p = sa_dsp_peak(buf, 2 * n);
+    check(p <= 0.8913, "+3.5 dB over: held at -1 dBFS", "peak %.4f (limit %.4f)", p, 0.8913);
+    p = sa_dsp_peak(buf + n, n);
+    check(p > 0.85, "  and still loud", "peak %.4f (want > %.2f)", p, 0.85);
+    sa_limiter_init(&l, 48000, 0.8912509f);
+    for (i = 0; i < n; i++)
+        buf[2 * i] = buf[2 * i + 1] = 0.5f * (float)sin(2 * M_PI * 1000 * i / 48000.0);
+    sa_limiter_run(&l, buf, n);
+    p = sa_dsp_peak(buf + n, n);
+    check(fabs(p - 0.5) < 1e-3, "quiet audio untouched", "peak %.4f (want %.4f)", p, 0.5);
+}
+
 int main(int argc, char **argv)
 {
     const char *flac[] = { "flac-1.flac", "flac-2.flac", "flac-3.flac", NULL };
@@ -330,6 +357,7 @@ int main(int argc, char **argv)
     printf("gaplesstest (%s slice, %s DSP)\n", PPC_SLICE, sa_dsp_path());
 
     test_eq();
+    test_limiter();
     test_set("wav", "wav", LOSSLESS);
     test_set("aiff", "aif", LOSSLESS);
     test_set("flac", "flac", LOSSLESS);
@@ -411,6 +439,18 @@ int main(int argc, char **argv)
     xfade = 0;
     fadeIn = 0;
 
+    printf("speed (pitch kept)\n");
+    b = render(flac, 44100, SA_NO_GAIN, 0, 0, 0, &n);
+    free(b);
+    {
+        int n1 = n, n2;
+        speed = 1.25;
+        b = render(flac, 44100, SA_NO_GAIN, 0, 0, 0, &n2);
+        speed = 1;
+        m = (double)n2 / n1;
+        check(fabs(m - 1 / 1.25) < 0.01, "1.25x: 80% as long", "ratio %.4f (want %.4f)", m, 0.8);
+        free(b);
+    }
     printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;
 }

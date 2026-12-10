@@ -13,6 +13,8 @@
 
 @interface SNDownload : NSObject {
     NSString     *path, *url;
+    NSString     *decision;          /* a conversion: GET this first (same session) */
+    NSDictionary *headers;           /* a conversion's own headers (else the client's) */
     long long     size;              /* expected bytes (0 if unknown) */
     volatile int  complete, failed;
     int           attempts;
@@ -23,6 +25,7 @@
 - (BOOL)failed;
 - (long long)available;              /* bytes on disk */
 - (const sa_source *)source;         /* for SAEngine; retains self while the engine holds it */
+- (BOOL)isConversion;
 @end
 
 @interface SNCache : NSObject {
@@ -35,6 +38,8 @@
     NSMutableDictionary *byKey;
     NSConditionLock *work;
     BOOL            running;
+    NSString       *convertCodec;    /* Quality: the server converts to this (nil: the original files) */
+    int             convertKbps;
 }
 - (id)initWithDirectory:(NSString *)d capBytes:(long long)bytes client:(PKClient *)c;
 - (void)setClient:(PKClient *)c;
@@ -46,4 +51,7 @@
 - (void)setCapBytes:(long long)bytes;
 /* Downloads kept for good (partKey -> finished file): played from there, never trimmed. */
 - (void)setLocalFiles:(NSDictionary *)partKeyToPath;
+/* Settings > Playback > Quality: from now on, fetch tracks converted by the server (codec
+ * "opus" "aac" "mp3", kbps), or the originals (nil). Downloads kept for good still win. */
+- (void)setConversion:(NSString *)codec kbps:(int)kbps;
 @end
